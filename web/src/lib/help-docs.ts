@@ -117,7 +117,7 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
     audience: ["全部运营人员", "卡库管理员", "运维工程师"],
     badges: ["必读", "架构图解"],
     summary:
-      "ARTFCT 卡库中台是独立部署的卡牌数据中枢（PostgreSQL 18 六大独立 Schema + Next.js 16 控制台 + Python 异步 Worker），与 ARTFCT App 共享同一套 /api/v1/* 读模型，后台修改即刻所见即所得同步线上。",
+      "ARTFCT 卡库中台（v2.6.0）是独立部署的卡牌与原封卡盒数据中枢（PostgreSQL 18 六大独立 Schema · 0001–0013 迁移 + Next.js 16 控制台 + Python 异步 Worker），覆盖 8 大 TCG 品牌、10.59 万单卡与 872 款原封卡盒，与 ARTFCT App 共享同一套 /api/v1/* 读模型，后台修改即刻所见即所得同步线上。",
     sections: [
       {
         id: "architecture",
@@ -171,9 +171,10 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
             result: "进入主控制台，左侧固定导航栏按「总览 / 图鉴与资产维护 / 引擎与运维治理」分组展示全部模块。",
           },
           {
-            title: "切换浅色/深色主题与退出登录",
-            detail: "左侧导航栏最底部展示当前登录账号，点击月亮/太阳图标可即时切换深浅主题，点击右侧退出图标可销毁当前会话。",
-            uiPath: "左侧边栏底部 → 主题切换 / 退出登录",
+            title: "切换繁/简界面语言、浅色/深色主题与退出登录",
+            detail:
+              "左侧导航栏底部提供「简 / 繁」即时语言切换（默认遵循 NEXT_PUBLIC_DEFAULT_ADMIN_LOCALE=zh-CN，可一键切为 zh-HK 香港繁体）、浅色/深色主题切换图标，以及退出登录按钮。",
+            uiPath: "左侧边栏底部 → 简/繁切换 · 主题切换 · 退出登录",
           },
         ],
       },
@@ -190,13 +191,13 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
             ],
             [
               "字段级人工覆盖锁",
-              "卡面信息、系列封面、人工上传图",
-              "后台改过的字段自动加锁，后续外部自动采集或 locked_merge 合库默认跳过锁定字段，不会覆盖心血。",
+              "卡面信息、原封盒信息、系列封面、人工上传图",
+              "后台改过的单卡、原封盒与媒体字段自动加锁，后续外部自动采集或 locked_merge 合库默认跳过锁定字段，不会覆盖心血。",
             ],
             [
-              "业务与合规硬红线",
-              "行情 / POP / 采集源",
-              "合作店匿名展示强制 ≥2 家店；POP 非 available 禁止写假 0；EV 强标 advisory_only；403/429 严格合规退避熔断。",
+              "业务与合规硬红线（v2.6.0 升级）",
+              "行情 / POP / 识卡 / 采集源",
+              "3-Tier 30 天保鲜价政策（严禁采脏源与超期旧价）；识卡 1:1 评级价严格隔离（不拿 PSA 10 冒充 CGC 9）；合作店匿名强制 ≥2 家；POP 非 available 禁止写假 0；EV 强标 advisory_only；403/429 严格合规退避熔断。",
             ],
           ],
         },
@@ -214,7 +215,7 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
     category: "getting-started",
     title: "数据健康总览与每日巡检",
     shortTitle: "数据健康总览",
-    subtitle: "一屏掌握 235 万行卡库资产规模、缺图预警、行情覆盖率、搜索热词与配额状态",
+    subtitle: "一屏掌握 407 万行卡库资产规模（8 大品牌 · 10.59 万单卡 · 872 原封盒）、缺图预警、30 天保鲜行情与配额状态",
     route: "/",
     routeLabel: "打开数据健康总览",
     readMinutes: 3,
@@ -244,7 +245,7 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
               x: 56,
               y: 22,
               title: "资产规模与核心 KPI 卡片",
-              desc: "实时统计总卡牌数、系列数、变体数、价格覆盖率与缺失封面系列数。",
+              desc: "实时统计 8 大品牌总卡牌数（10.59 万+）、原封卡盒数（872 款）、系列数（1,244）、30 天保鲜价格覆盖率与缺失封面数。",
             },
             {
               num: 3,
@@ -273,8 +274,8 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
             uiPath: "/ → 顶部 KPI 区",
           },
           {
-            title: "处理缺失系列封面预警",
-            detail: "当卡片提示仍有缺失官方包封的系列时，直接跳转至「OSS 媒体中心 (/media)」按队列批量补齐。",
+            title: "处理缺失系列与原封盒封面预警",
+            detail: "当卡片提示仍有缺失官方包封或缺失原封盒封面的资产时，直接跳转至「OSS 媒体中心 (/media)」按 4 大队列批量补齐。",
             uiPath: "/ → 缺失封面预警 → /media",
           },
           {
@@ -292,14 +293,14 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
     category: "catalog",
     title: "5 层图鉴所见即所得工作台",
     shortTitle: "图鉴所见即所得",
-    subtitle: "与 ARTFCT App 1:1 同构的 5 层图鉴浏览、三视图切换、系列封面直传与批量编辑",
+    subtitle: "与 ARTFCT App 1:1 同构的 8 品牌单卡 + 原封卡盒双域 5 层图鉴浏览、三视图切换、封面直传与批量编辑",
     route: "/catalog",
     routeLabel: "前往 5 层图鉴工作台",
     readMinutes: 6,
     audience: ["图鉴运营", "内容编辑"],
     badges: ["核心主台", "5 层结构"],
     summary:
-      "图鉴工作台（/catalog）完整复刻 App 端 5 层浏览层次，支持在「App 手机端视口 / Web 宽屏 / 批量表格」三视图间自由切换，原地修改系列名称、置顶权重、拖拽上传包封，或对整套卡牌批量改属性。",
+      "图鉴工作台（/catalog）完整复刻 App 端 5 层浏览层次，v2.6.0 已扩展至 8 大 TCG 品牌并原生支持「单卡图鉴 + 原封卡盒（872 SKU，5 大包装形态）」双域同屏维护；支持在「App 手机端视口 / Web 宽屏 / 批量表格」三视图间自由切换，原地改名、调置顶权重、拖拽上传包封/盒封，或批量改属性。",
     sections: [
       {
         id: "five-layer-model",
@@ -319,8 +320,8 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
               num: 1,
               x: 42,
               y: 12,
-              title: "Level 1 品牌/语系切换与全局俗称搜索框",
-              desc: "支持 PTCG (JP/EN/SC/TC)、OPCG (JP/EN) 切换；搜索框可实测港台俗称与错拼纠偏效果。",
+              title: "Level 1 8 大品牌/语系切换、双域模式与全局俗称搜索",
+              desc: "支持 PTCG / OPCG / YGO / MTG / DIGIMON / UNION_ARENA / DRAGON_BALL / WEISS_SCHWARZ 共 8 大品牌，并可在「单卡」与「原封卡盒」双域间切换；搜索框实测港台俗称与错拼纠偏。",
             },
             {
               num: 2,
@@ -340,8 +341,8 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
               num: 4,
               x: 46,
               y: 70,
-              title: "Level 4 系列内卡牌图鉴网格",
-              desc: "默认按价格高→低排序，直显 PSA 10 / RAW 双行 HKD 参考价；点击任意卡牌进入 Level 5 单卡详情。",
+              title: "Level 4 系列内卡牌 / 原封卡盒图鉴网格",
+              desc: "默认按 30 天保鲜价格高→低排序，直显 PSA 10 / RAW 或原封盒 HKD 参考价与保鲜状态；点击单卡进入 Level 5 详情，点击原封盒可展开右侧抽屉改名/调价并写入人工覆盖锁。",
             },
           ],
         },
@@ -363,9 +364,10 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
             uiPath: "/catalog → 顶部搜索框",
           },
           {
-            title: "切换到批量表格视图改罕贵度 / 卡种或导出 CSV",
-            detail: "点击右上角切换至「批量表格视图」，勾选多张卡牌后可批量修改罕贵度（如 SAR）、卡种（如 Pokemon）或归属系列，也可快速导出当前系列 CSV。",
-            uiPath: "/catalog → 批量表格视图 → 勾选批量应用",
+            title: "切换到批量表格视图或维护原封卡盒（Sealed）",
+            detail:
+              "在「批量表格视图」可勾选多张卡牌批量修改罕贵度/卡种/归属系列或导出 CSV；切换到「原封卡盒（Sealed）」可按补充盒/套装/卡包/礼盒/特典盒筛选 872 款 SKU，并原地编辑中英文名、包装规格、EAN/UPC/JAN 条码或封面（经 PATCH /api/admin/sealed/[sealedId] 自动加锁与审计）。",
+            uiPath: "/catalog → 批量表格视图 / 原封卡盒模式",
           },
         ],
         callout: {
@@ -558,14 +560,14 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
     category: "catalog",
     title: "OSS 媒体资产中心",
     shortTitle: "OSS 媒体中心",
-    subtitle: "批量补齐缺失系列封面与缺图卡牌，自动转高质 WebP、归档旧版本并支持一键回滚",
+    subtitle: "批量补齐缺失系列封面、缺图卡牌与原封卡盒封面，内置盒型纵横比校验、本地源站优先与一键归档回滚",
     route: "/media",
     routeLabel: "前往 OSS 媒体中心",
     readMinutes: 4,
     audience: ["图鉴运营", "美工/素材专员"],
     badges: ["自动 WebP", "_archive 归档"],
     summary:
-      "OSS 媒体中心（/media）采用「RAM → 本地磁盘 → 阿里云 OSS V4 私有桶 → 本地回退目录」四级代理机制，专治缺失系列包封、缺卡图以及以卡面图兜底（card-art）待升级的媒体资产。",
+      "OSS 媒体中心（/media）在 v2.6.0 升级为「本地只读源站（CARD_INTEL_LOCAL_MEDIA_ROOT）→ 内存 LRU → 磁盘缓存 → 阿里云 OSS V4 私有桶 → 占位图」优先链，覆盖缺失系列包封、缺卡图、card-art 待升级包封与缺失原封盒封面（missing_sealed_covers）4 大队列，并内置盒封比例红线防护。",
     sections: [
       {
         id: "media-ui",
@@ -574,7 +576,7 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
           id: "fig-media",
           src: "/help/07-media-center.png",
           alt: "OSS 媒体资产中心页面截图",
-          caption: "图 6-1：OSS 媒体资产中心（三大待补齐队列 + 批量文件名自动匹配上传）",
+          caption: "图 6-1：OSS 媒体资产中心（4 大待补齐队列 + 批量文件名自动匹配上传）",
           hotspots: [
             {
               num: 1,
@@ -587,8 +589,8 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
               num: 2,
               x: 36,
               y: 26,
-              title: "三大待办队列切换",
-              desc: "「缺失系列封面」「缺失卡图」「card-art 待升级官方包封」三队列清晰拆分工作量。",
+              title: "4 大待办队列切换",
+              desc: "「缺失系列封面」「缺失卡图」「card-art 待升级官方包封」「缺失原封盒封面 (missing_sealed_covers)」4 队列清晰拆分工作量。",
             },
             {
               num: 3,
@@ -615,8 +617,9 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
             result: "服务端使用 sharp 自动转为高清 WebP，原旧图自动归档至 _archive/ 目录，同时对封面/卡图路径自动加人工覆盖锁。",
           },
           {
-            title: "核验预览或恢复误传旧图",
-            detail: "上传完毕后可在列表立即看到新 WebP 缩略图；如发现误传，展开该条目的归档记录点击恢复即可无损还原。",
+            title: "核验预览或恢复误传旧图（含原封盒纵横比红线）",
+            detail:
+              "上传完毕后可在列表立即看到新 WebP 缩略图；上传原封盒封面（sealed_cover）时系统会校验实物盒型纵横比（w/h ≥ 0.80），自动拦截误传的竖版单卡图污染盒封。若传错可随时从 _archive/{timestamp}/ 一键无损还原。",
             uiPath: "/media → 对应条目 → 归档恢复",
           },
         ],
@@ -629,14 +632,14 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
     category: "market-ai",
     title: "行情引擎与合作实体店管理",
     shortTitle: "行情与合作店铺",
-    subtitle: "刷新参考价物化读模型、录入合作店匿名实单、标定离群成交与维护每日 HKD 汇率",
+    subtitle: "3-Tier 30 天保鲜行情政策、变体价严格隔离、合作店匿名实单、离群清洗与每日 HKD 汇率",
     route: "/prices",
     routeLabel: "前往行情与合作店铺",
     readMinutes: 5,
     audience: ["行情分析师", "BD/合作店运营"],
-    badges: ["≥2 店匿名红线", "每日汇率"],
+    badges: ["3-Tier 30天保鲜", "≥2 店匿名红线", "每日汇率"],
     summary:
-      "行情中心（/prices）统一管理全库参考价汇总（card_price_summary）、香港合作实体店真实成交、外部平台离群值清洗、跨平台映射及每日对港币（HKD）汇率。",
+      "行情中心（/prices）统一管理全库参考价汇总（card_price_summary）、v2.6.0 3-Tier 30 天保鲜价政策、基础卡与工艺变体（variantId）价格隔离、香港合作实体店真实成交、离群清洗及每日对港币（HKD）汇率。",
     sections: [
       {
         id: "prices-ui",
@@ -673,7 +676,11 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
       },
       {
         id: "partner-store-redline",
-        heading: "2. 合作实体店匿名红线与操作要点",
+        heading: "2. 3-Tier 30 天保鲜价政策与合作实体店匿名红线",
+        paragraphs: [
+          "v2.6.0 严格执行 3-Tier 行情可信度与 30 天保鲜红线：Tier 1 优先采信真实成交实单（eBay 已成交、卡淘/集换社实单、≥2 家合作实体店实单等），Tier 2 采信可验证官方/店铺标价（标为挂牌价），Tier 3 严禁将低质或易错配源（如 tcgplayer / snkrdunk / cardmarket / mercari 脏价）混入主参考价。",
+          "所有行情超过 30 天自动标记为 stale（过时）并不再用于主参考价排序；基础卡与平行闪/大师球等工艺变体（variantId）价格完全隔离，防止不同版本互相污染（例如 SV2a 025/165、152/165）。",
+        ],
         callout: {
           tone: "danger",
           title: "合规红线：合作店均价强制 ≥ 2 家独立店铺聚合展示",
@@ -770,9 +777,9 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
     routeLabel: "前往 AI 识卡与提示词",
     readMinutes: 6,
     audience: ["AI 运营", "图鉴审核员", "技术支持"],
-    badges: ["实时沙盒", "分页 10 张", "纠偏飞轮"],
+    badges: ["Layer-1 毫秒初筛", "1:1 评级价隔离", "分页 10 张", "纠偏飞轮"],
     summary:
-      "卡库中台统一承接 App 端识卡请求（POST /api/v1/ocr/recognize，支持分页且默认每页最多返回 10 张候选）。运营在 /ai-ocr 调优模型与提示词、在 /ocr 审核改判低置信度日志并一键写入 OCR_FEEDBACK 别名，持续提升识卡命中率。",
+      "卡库中台统一承接 App 端识卡与原封盒识别请求（POST /api/v1/ocr/recognize，支持 8 大品牌、单卡+原封盒双域、分页默认每页最多 10 张）。v2.6.0 新增 Layer-1 条码与 698 组原封盒指纹毫秒初筛以及严格 1:1 评级价隔离；运营在 /ai-ocr 调优模型与提示词、在 /ocr 审核改判并回流 OCR_FEEDBACK 别名。",
     sections: [
       {
         id: "flywheel-diagram",
@@ -789,9 +796,14 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
           headers: ["处理阶段", "核心策略", "解决的典型问题"],
           rows: [
             [
-              "系列解析（跨语系兜底）",
+              "Layer-1 毫秒初筛（v2.6.0）",
+              "在调用云端 VLM 前，先做 EAN/UPC/JAN 条码解析与 698 组原封盒视觉指纹（sealedVisualIndex）比对（<100ms）",
+              "高置信原封卡盒直接零 VLM 成本秒出结果，大幅降低识卡延迟与 Token 消耗",
+            ],
+            [
+              "系列解析（8 品牌跨语系兜底）",
               "代码精确 → 双向系列名（忽略末尾 ex/V 等后缀）→ 分母唯一推断；前两步均支持同语系优先、跨语系兜底",
-              "PSA/CGC 英文评级壳上的日版/繁中卡（如 Mega Dream ex → m2a JP）不再因语系误判漏匹配",
+              "PSA/CGC 英文评级壳上的日版/繁中卡（如 Mega Dream ex → m2a JP）及 8 大品牌不再因语系误判漏匹配",
             ],
             [
               "P1 弱信号卡名冲突守卫",
@@ -799,9 +811,9 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
               "防止同分母错卡盲锁（如 Team Rocket's Mewtwo ex #237/193 误锁为英文 PAL Bellibolt ex）",
             ],
             [
-              "P2–P4 综合打分与提速短路",
-              "跨语系按「卡名 + 编号 + 系列名 + 年份 + 语系」联合打分；高分精确命中后跳过耗时全库搜索并过滤重复无图候选",
-              "高相关真卡稳定排 #1，对齐耗时由数秒降至毫秒级，候选列表干净无重复",
+              "严格 1:1 评级价隔离（v2.6.0）",
+              "仅返回与识别出评级机构+分数 1:1 精确匹配的 30 天内新鲜行情；无精确匹配时返回 null（前端展示「暂无近期行情」）",
+              "彻底杜绝拿 PSA 10 高价冒充 CGC 9 / PSA 9 或过时旧价误导卖家定价",
             ],
             [
               "无图直查与分页",
@@ -883,7 +895,7 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
         id: "ocr-review",
         heading: "5. OCR 三栏全量审核与人工纠偏回流（/ocr）",
         paragraphs: [
-          "OCR 审核工作台已升级为三栏图文全量检视视图：列表页直接展示识别原图缩略图、AI 识别摘要与 PG18 命中卡图；点击「查看详情」即可同屏对比「1. 识别时正/背面原图」「2. AI 结构化字段与原始返回原文 (Raw Output)」「3. PG18 卡片查询候选列表」。",
+          "OCR 审核工作台已升级为单卡 + 原封卡盒双域三栏图文全量检视视图：列表页直接展示识别原图缩略图、AI 识别摘要与 PG18 命中卡图/盒图；点击「查看详情」即可同屏对比「1. 识别时正/背面原图」「2. AI 结构化字段与原始返回原文 (Raw Output)」「3. PG18 单卡或原封盒候选列表与 1:1 评级参考价」。",
         ],
         figure: {
           id: "fig-ocr-review",
@@ -952,8 +964,8 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
               num: 2,
               x: 54,
               y: 44,
-              title: "SLA 健康态与 13 采集源状态",
-              desc: "覆盖 SNKRDUNK、JustTCG、PSA、CGC/ARS/GEA、slabx.xyz 等真实协议源，清晰展示熔断与配额状态。",
+              title: "SLA 健康态与 13 采集源状态（8 大品牌全开）",
+              desc: "覆盖 JustTCG、PSA、CGC/ARS/GEA、slabx.xyz（8 大 TCG 品牌全开）及 data_v3 4-SQLite Drop-In 等采集源，清晰展示熔断与配额状态。",
             },
             {
               num: 3,
@@ -1022,8 +1034,8 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
         id: "tab1-exchange",
         heading: "2. 全局状态栏与 Tab 1：数据导入导出（系统包 & 业务明细）",
         paragraphs: [
-          "顶部全局状态栏跨 Tab 常驻，实时展示 Worker 在线态、维护锁状态、最近备份时间、异地双副本状态，并提供一键「立即 10 项纯库 QA」按钮。",
-          "Tab 1 同时支持两种粒度：① 系统级 5 域 DB Bundle v2（全量/按域导出，默认脱敏剥离密钥，也可输入口令加密携带全部密钥与提示词）；② 业务明细 CSV/JSONL（卡片、搜索别名、人工覆盖锁、匿名合作店实单）筛选导出与 Dry-run 预检导入。",
+          "顶部全局状态栏跨 Tab 常驻，实时展示 Worker 在线态、维护锁状态、最近备份时间、异地双副本状态，并提供一键「立即 10 项纯库 QA」按钮（v2.6.0 已纳入 5 张原封卡盒 sealed_* 表的孤儿键与引用完整性门禁）。",
+          "Tab 1 同时支持两种粒度：① 系统级 5 域 DB Bundle v2（.acp 便携包，含 0001–0013 全部表结构；支持 4 MiB 分片流式上传与实时进度条，大文件不断流；默认脱敏剥离密钥，也可输入口令加密携带密钥与提示词）；② 业务明细 CSV/JSONL（卡片、搜索别名、人工覆盖锁、匿名合作店实单）筛选导出与 Dry-run 预检导入。Tab 5 现已同时自动识别历史 3-SQLite（data_v2）与新版 4-SQLite（data_v3，含 04_sealed_catalog）。",
         ],
         figure: {
           id: "fig-dbops-1",
@@ -1043,14 +1055,14 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
               x: 42,
               y: 26,
               title: "5 大灾备功能页签",
-              desc: "数据导入导出 / 备份策略与还原 / 异地恢复与演练 / 执行监控与实时日志 / 历史 3-SQLite 迁入。",
+              desc: "数据导入导出 / 备份策略与还原 / 异地恢复与演练 / 执行监控与实时日志 / SQLite 迁入（兼容 data_v2 3库 & data_v3 4库）。",
             },
             {
               num: 3,
               x: 34,
               y: 54,
-              title: "系统级 5 域便携包导出与流式上传导入",
-              desc: "导出支持自定义口令静态加密；导入前先校验 SHA-256 与表行数差异，再选三种模式执行。",
+              title: "系统级 5 域便携包导出与 4 MiB 分片流式上传导入",
+              desc: "导出支持自定义口令静态加密；大体积 .acp 采用 4 MiB 分片流式上传并实时展示进度，导入前校验 SHA-256 与 schema 版本再选三模式执行。",
             },
             {
               num: 4,
@@ -1168,6 +1180,10 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
         q: "如果误执行了 force_overwrite 覆盖还原怎么办？",
         a: "系统在执行覆盖还原前会强制自动生成一份本地安全快照。只需进入 Tab 4「执行监控与实时日志」选中该次还原任务，点击「一键回滚还原」即可无损回到还原前的数据库状态。",
       },
+      {
+        q: "可以把旧版（v2.5.x / 0001–0010 迁移前）导出的 .acp 便携包直接导入到 v2.6.0 吗？",
+        a: "不建议直接强行覆盖导入。v2.6.0 通过 0011–0013 迁移新增了 5 张原封卡盒表、8 大品牌世代及 3-Tier 保鲜价字段；跨大版本迁移请先升级目标库至 0013 迁移并用 data_v3 离线包入库，之后在 v2.6.0 重新导出新版 .acp 便携包用于后续备份与分发。",
+      },
     ],
   },
 
@@ -1260,7 +1276,7 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
     audience: ["全部运营人员", "运维工程师"],
     badges: ["最佳实践", "排障手册"],
     summary:
-      "汇总卡库团队日常协作中最实用的周期巡检清单与 8 大高频排障问答，建议收藏并在大版本发版或异常排查时按表核对。",
+      "汇总卡库团队日常协作中最实用的周期巡检清单与 10 大高频排障问答，建议收藏并在大版本发版或异常排查时按表核对。",
     sections: [
       {
         id: "sop-table",
@@ -1311,8 +1327,8 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
         a: "请检查两点：① 是否满足匿名红线（同一张卡牌至少需要 2 家不同的合作实体店录入成交记录，contributing_stores_count ≥ 2）；② 录入完成后是否点击了 /prices 右上角的「一键刷新参考价读模型」。",
       },
       {
-        q: "3. App 识卡接口一次最多返回多少张候选卡？没拍图只填卡号能查吗？会直接带最近市场参考价吗？",
-        a: "POST /api/v1/ocr/recognize 支持分页（page / pageSize），默认每次最多返回 10 张，上限 50 张，并附带 pagination 元数据；未传图片但提供了系列或卡号线索（如 m2a 246、OP05-119）会自动跳过 AI 视觉模型直接毫秒级检索 PG18 主卡库；无论有图还是无图模式，都会自动关联 price_engine.card_price_summary，在顶层 marketPrice、catalogMatch 与每张 candidates[] 中直接返回最近 HKD 市场参考价（referencePriceHKD / rawPriceHKD / gradedPriceHKD / psa10PriceHKD / psa9PriceHKD 及按品相自动选定的 matchedPriceHKD）。",
+        q: "3. App 识卡接口一次最多返回多少张候选卡？会直接带最近市场参考价吗？为什么 CGC 9 有时显示「暂无近期行情」？",
+        a: "POST /api/v1/ocr/recognize 支持 8 大品牌与单卡/原封盒双域识别（内置 Layer-1 条码 + 698 组原封盒指纹毫秒初筛）及分页（page / pageSize，默认每页最多 10 张，上限 50 张）；未传图但提供系列/卡号 hints 时自动跳过 AI 直查 PG18。无论有图或无图模式都会返回 30 天内保鲜 HKD 市场参考价，且 v2.6.0 起严格执行「1:1 评级价隔离」：仅当目标卡存在与识别评级机构+分数精确一致的 30 天新鲜行情时才填充 matchedPriceHKD，绝不拿 PSA 10 冒充 CGC 9 或 PSA 9，无精确行情时安全返回 null（前端展示「暂无近期行情」）。",
       },
       {
         q: "4. 为什么 /ai-ocr 提示某个视觉模型已熔断或识卡变慢？",
@@ -1337,6 +1353,10 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
       {
         q: "9. App 商品详情里的「同款卡牌」和「相关卡牌（同角色 / 同系列）」卡库怎么支持，默认按什么排序？",
         a: "「同款卡牌」（其他卖家在售同卡挂单）归主站交易库以 canonical_id 锚定聚合，工艺变体由 GET /api/v1/variants 提供；「相关卡牌」由卡库 GET /api/v1/related 实时驱动：同角色会自动提取 cardName 核心角色名并执行词边界校验与跨语系种名扩展（避免 Mew 误命中 Mewtwo），且同角色与同系列数据默认统一按市场参考价从高到低（reference_price_hkd DESC NULLS LAST，有价卡优先）排序。在 /prices 刷新价格读模型后即刻生效。",
+      },
+      {
+        q: "10. 后台如何切换简体中文与香港繁体？原封卡盒（Sealed）在哪维护？",
+        a: "点击左侧导航栏底部的「简 / 繁」按钮即可实时在简体中文（zh-CN，默认由 NEXT_PUBLIC_DEFAULT_ADMIN_LOCALE 控制）与香港繁体（zh-HK）之间切换并持久化偏好。872 款原封卡盒（补充盒 / 套装 / 卡包 / 礼盒 / 特典盒）直接在「5 层图鉴工作台 (/catalog)」顶部切换至「原封卡盒」域即可浏览、改名、编修规格并自动加锁；缺失的原封盒封面可在「OSS 媒体中心 (/media)」的 missing_sealed_covers 队列批量上传（内置 w/h ≥ 0.80 盒型比例防护）。",
       },
     ],
   },

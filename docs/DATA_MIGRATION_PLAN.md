@@ -1,6 +1,6 @@
-# ARTFCT Card-Intel 纯数据库「导入导出、备份还原与异地恢复」架构与实施规划（v2.1）
+# ARTFCT Card-Intel 纯数据库「导入导出、备份还原与异地恢复」架构与实施规划（v2.6）
 
-> **状态**：已全量实施验收（Phase 1–4 全部落地并通过端到端实测）  
+> **状态**：已全量实施验收（Phase 1–4 全部落地，并已对齐 `v2.6.0` 四库 / 8 品牌 / 原封卡盒 5 表及 4 MiB 分片流式上传）  
 > **适用范围**：`services/card-intel` 独立卡库服务 **纯数据库数据**（PostgreSQL 18 独立 6 Schema：`catalog` / `price_engine` / `grading_intel` / `ocr_ops` / `telemetry` / `admin_ops`）  
 > **明确排除**：不涉及任何卡图 / 卡盒图 / 标志图等媒体文件同步（媒体对象由独立对象存储链路管理，数据库仅保存相对路径）  
 > **安全红线**：严格隔离在 `services/card-intel/**` 与 6 个独立 Schema 内，**绝不触碰主站 `public.*` / `auth.*` 或 `supabase/migrations/*`**；全程禁止任何明文密钥落盘。
@@ -29,8 +29,8 @@
 artfct-db-20261209_030000/               # 或打包为 .tar.gz / 加密容器 .artfctdb.enc
 ├── manifest.json                        # 包类型(export/backup/dr)、PG版本、schema_migrations清单、表行数基准、逐文件SHA-256
 ├── db/
-│   ├── catalog.dump                     # 域 1（根域）：catalog.*（sets / cards / search_aliases / colloquialisms 等）
-│   ├── price_engine.dump                # 域 2：price_engine.*（成交 / 走势 / 汇率 / 合作店实单 / card_price_summary）
+│   ├── catalog.dump                     # 域 1（根域）：catalog.*（sets / cards / search_aliases / community_slang / sealed_* 4 张原封卡盒表等）
+│   ├── price_engine.dump                # 域 2：price_engine.*（成交 / 走势 / 汇率 / 合作店实单 / sealed_market_prices / 3-Tier card_price_summary）
 │   ├── grading_intel.dump               # 域 3：grading_intel.*（7 机构标准 / 费率 / POP / 队列 / 配额）
 │   ├── governance.dump                  # 域 4：admin_ops 核心治理表（manual_overrides / pipeline_sources / alert_channels / schema_migrations，不含 integration_settings）
 │   └── ops_logs.dump                    # 域 5（导出可选，灾备全选）：ocr_ops.* + telemetry.* + admin_ops 运行/审计日志表
@@ -60,7 +60,8 @@ artfct-db-20261209_030000/               # 或打包为 .tar.gz / 加密容器 .
   - `force_overwrite`：二次确认 + 强制打操作前保护快照 + 覆写选中域。
 - **维护锁与一键回滚**：操作前自动加 `admin_ops.maintenance_locks`（带租约 TTL），Worker 自动礼让暂停定时采集写入；非空库变更前自动留存本地保护快照，失败或异常一键 `rollback`。
 - **手动隔离库还原验活（`verify-drill`）**：在临时数据库 `artfct_drill_<ts>` 真实执行解密 → `pg_restore` → 迁移前滚 → 行数与密钥自检 → 写回验活报告 → 立即销毁临时库零残留。
-- **10 项纯库一致性 QA**：6-Schema 完整、Migration 对齐、核心表行数对账、零孤儿外键、防假零守卫、人工锁一致性、合作店匿名红线、AI 提示词完整、加密设置全量解密自检、`refresh_card_price_summary()` 与索引健康。
+- **10 项纯库一致性 QA**：6-Schema 完整、Migration 对齐（`0001`–`0013`）、核心表行数对账（含 `catalog.sealed_products`）、零孤儿外键（含 `sealed_box_contents` 与 `sealed_market_prices`）、防假零守卫、人工锁一致性、合作店匿名红线、AI 提示词完整、加密设置全量解密自检、3-Tier `refresh_card_price_summary()` 与索引健康。
+- **跨大版本包隔离提醒（v2.6）**：升级 `0011`–`0013` 后，请勿将 `0010` 及之前旧版 `.acp` 样本包导入新库；请直接基于纯净四库（`data_v3`）灌库通过 QA 后导出新版 `v2.6` 便携包。
 
 ---
 
@@ -82,7 +83,7 @@ artfct-db-20261209_030000/               # 或打包为 .tar.gz / 加密容器 .
      - **Tab 3 异地恢复与演练**：实时扫描异地桶灾备点、Web 端输入灾备口令直接发起异地拉取恢复、后端流式代理下载异地备份包、一键隔离库演练验活 + 裸机应急命令生成器；
      - **Tab 4 执行监控与实时日志**：全任务队列进度条/阶段/心跳监控、手工取消、基于 `db_ops_job_logs` 的实时增量滚动日志终端（分级筛选/搜索/下载 `.log`）、QA 结果与一键回滚；
      - **Tab 5 历史 3-SQLite 迁入**：完整保留既有工作台。
-  2. **大文件流式上下传与共享卷**：Node.js 流式上传/下载路由（零内存堆积，白名单路径防穿越，异地备份后端代理下载不暴露 AK/SK）；`deploy/docker-compose.prod.yml` 新增 `card_intel_db_ops_data` 卷由 `card-intel-web` 与 `card-intel-worker` 共享挂载至 `/data/db-ops`。
+  2. **大文件 4 MiB 分片流式上下传与共享卷**：Node.js 上传路由已排除 `proxy.ts` 10 MB 缓冲并实现 **4 MiB 分片流式上传（`?chunked=init|part|finish|abort`）+ 字节数完整性守卫 + 流式 SHA-256**（零内存堆积，白名单路径防穿越，异地备份后端代理下载不暴露 AK/SK）；`deploy/docker-compose.prod.yml` 通过 `card_intel_db_ops_data` 卷由 `card-intel-web`（内置 Python `db_ops` 虚拟环境）与 `card-intel-worker` 共享挂载至 `/data/db-ops`。
   3. **Python CLI**：`python -m db_ops.cli export|verify|import|biz-export|biz-import|backup|verify-drill|restore|rollback|retention-prune`；
   4. **异地裸机一键冷恢复脚本**：`deploy/dr-restore.sh`（Linux/macOS）& `deploy/dr-restore.ps1`（Windows），零 Web 依赖 5~15 分钟拉起异地库。
 - **4 阶段路线图**：

@@ -1,6 +1,6 @@
 # ARTFCT Card-Intel 卡库中台 · 傻瓜式一键安装与运维说明
 
-> 本安装包为 **ARTFCT Card-Intel 卡库中台** 的完全独立发布包，内置 **PostgreSQL 18（6 个独立 Schema）+ 自动幂等数据库迁移（`0001`–`0010`）+ Next.js 16 管理台与对外 `/api/v1/*` API（`:3100`）+ 独立 Python 采集与纯库灾备 Worker**。  
+> 本安装包为 **ARTFCT Card-Intel 卡库中台（`v2.6.0`）** 的完全独立发布包，内置 **PostgreSQL 18（6 个独立 Schema、8 大品牌与 872 款原封卡盒专库）+ 自动幂等数据库迁移（`0001`–`0013`）+ Next.js 16 管理台（支持繁简双语一键切换与 4 MiB 分片大包上传）与对外 `/api/v1/*` API（`:3100`）+ 独立 Python 采集与纯库灾备 Worker**。  
 > 无需在目标机器手动安装 Node.js、pnpm、Python 或 PostgreSQL —— **只需装好 Docker，双击或敲一条命令即可全自动上线**。
 
 ---
@@ -53,7 +53,7 @@
      3. 管理员账号（默认 `admin`）
      4. 管理员密码（输入时不显示字符；**直接回车将自动生成高强度随机密码**并安全保存到 `deploy\.env.prod`）
      5. 是否启用国内镜像源加速（默认 `Y`，自动配置 `docker.m.daocloud.io/library/` + `npmmirror` + 清华 PyPI + 阿里云 apt/PGDG，彻底解决中国大陆网络直连 `auth.docker.io` 超时问题；海外服务器可输入 `n` 直连官方源）
-3. **等待自动完成**：首次会自动构建镜像、初始化 PostgreSQL 18、按序执行 `0001`–`0010` 数据库迁移并做健康探测（约 2~5 分钟）。全部通过后**自动弹出浏览器打开登录页**！
+3. **等待自动完成**：首次会自动构建镜像、初始化 PostgreSQL 18、按序执行 `0001`–`0013` 数据库迁移并做健康探测（约 2~5 分钟）。全部通过后**自动弹出浏览器打开登录页**！
 
 > **无交互全默认安装（可选）**：如需自动化脚本静默安装，可在 PowerShell 中运行：  
 > `powershell -ExecutionPolicy Bypass -File .\deploy\quick-install.ps1 -Yes`
@@ -91,21 +91,24 @@
   ```
 
 ### 5.2 登录管理后台与查看图文帮助中心
-- 浏览器访问：`http://<服务器IP或localhost>:3100/login`
+- 浏览器访问：`http://<服务器IP或localhost>:3100/login`（默认简体中文，可通过 `deploy/.env.prod` 中 `NEXT_PUBLIC_DEFAULT_ADMIN_LOCALE=zh-CN|zh-HK` 配置默认语系，登录页与侧栏底部均支持一键切换繁/简中文）。
 - 登录后可点击左下角 **「用户帮助中心 (`/help`)」**，内置 **19 张实景标注截图 + 4 张业务流程图**，覆盖全部 13 大功能模块。
 
 ### 5.3 导入卡库业务数据（新装空库必做）
-首次安装的数据库已建好全部 6 个隔离 Schema 表结构，接下来可任选一种方式灌入卡库数据：
-1. **方式 A（推荐）：Web 导入 DB 便携包 / 备份**  
-   登录管理台 → 左侧菜单 **「数据导入导出与灾备 (`/migrations`)」** → Tab 1 上传 `.zip` 便携包，选择 `empty_full` 模式一键导入。
+首次安装的数据库已建好全部 6 个隔离 Schema 表结构（含 `0011`–`0013` 原封卡盒与 3-Tier 价格防线），接下来可任选一种方式灌入卡库数据：
+1. **方式 A（推荐）：Web 导入 `v2.6` DB 便携包 / 备份**  
+   登录管理台 → 左侧菜单 **「数据备份与灾备 (`/migrations`)」** → Tab 1 上传 `.tar.gz` / `.artfctdb.enc` 便携包（自动启用 **4 MiB 分片流式上传与实时进度条**，支持数百 MB 大包），空库选择 **`empty_full`** 模式一键导入（导入速度比 `locked_merge` 快 10 倍以上）。  
+   > **注意**：请勿向 `v2.6` 新库导入 `0010` 及之前旧版 `.acp` 包（缺少 872 款原封卡盒与 3-Tier 价格防线）。
 2. **方式 B：从异地 OSS / S3 桶一键恢复**  
    前往 `/migrations` → Tab 2 配置异地桶凭证 → Tab 3 扫描云端恢复点并输入灾备口令一键拉取恢复；  
    或在裸机命令行直接执行 `deploy/dr-restore.sh` / `deploy/dr-restore.ps1`。
-3. **方式 C：导入历史 3-SQLite 交付包**  
-   前往 `/migrations` → Tab 5「历史 3-SQLite 迁入」上传交付文件执行两阶段迁入。
+3. **方式 C：导入 `data_v3` 四库 / `data_v2` 三库 SQLite 交付包**  
+   前往 `/migrations` → Tab 5「历史 SQLite 迁入」指定服务器目录路径或上传 ZIP 执行两阶段迁入（自动识别 `artfct_catalog_staging.sqlite`、`artfct_prices_preview.sqlite`、`artfct_grading_intel.sqlite` 与 `04_sealed_catalog/artfct_sealed_catalog.sqlite`）。
 
-### 5.4 配置 OSS 图床与 AI 视觉识卡（网页热生效，无需改配置文件）
+### 5.4 配置 OSS 图床、可选本地只读媒体源与 AI 视觉识卡（网页热生效）
 - 前往 **「API/OSS 密钥配置 (`/settings`)」** 录入阿里云 OSS 私有桶与外部行情/评级 API 凭证（自动以 AES-256-GCM 加密存库，Web 与 Worker 双端热生效）。
+- 如在内网已有完整本地 `media_cache/`（`sets/`、`cards/`、`sealed/`），可通过可选覆盖文件零 OSS 流量挂载：  
+  `CARD_INTEL_HOST_MEDIA_DIR=/abs/path/to/media_cache docker compose --env-file deploy/.env.prod -f deploy/docker-compose.prod.yml -f deploy/docker-compose.local-media.override.yml up -d card-intel-web`
 - 前往 **「AI 识卡配置 (`/ai-ocr`)」** 配置 OpenRouter / Gemini / Ollama 模型与提示词，并可在 Tab 3 沙盒上传卡图实测。
   - 若 Ollama 安装在宿主机本机，容器内 Ollama 地址请填写：`http://host.docker.internal:11434`。
 
@@ -114,7 +117,7 @@
 ```env
 CARD_INTEL_API_BASE_URL=http://<服务器IP>:3100
 ```
-核心对外接口：`/api/v1/sets`、`/api/v1/cards`、`/api/v1/search`、`/api/v1/variants`、`/api/v1/related`（同角色/同系列默认按市场价从高到低）、`/api/v1/price`、`/api/v1/dev-market`、`/api/v1/grading-ev`、`/api/v1/image`、`/api/v1/ocr/recognize`（支持分页与随卡返回最近市场参考价）、`/api/v1/ocr/confirm`。
+核心对外接口：`/api/v1/sets`、`/api/v1/cards`、**`/api/v1/sealed`（872 款原封卡盒）**、`/api/v1/search`、`/api/v1/variants`、`/api/v1/related`（同角色/同系列默认按市场价从高到低）、`/api/v1/price`（1:1 精确 30 天新鲜评级价）、`/api/v1/dev-market`、`/api/v1/grading-ev`、`/api/v1/image`（支持 `sealed/` 与 `pack_covers/`）、`/api/v1/ocr/recognize`（双层 OCR + 698 盒图指纹 + 分页 + 1:1 评级价隔离）、`/api/v1/ocr/confirm`。
 
 ---
 

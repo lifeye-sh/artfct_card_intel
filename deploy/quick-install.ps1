@@ -7,7 +7,7 @@
   1. 自动检测并按需拉起 Docker Desktop；
   2. 交互式向导（一路回车即用安全默认配置，支持 -Yes 静默一键装）；
   3. 自动检查端口冲突、生成高强度随机密钥写入 deploy\.env.prod（不回显明文）；
-  4. 自动构建并启动 PostgreSQL 18 + 自动迁移(0001..0010) + Web(:3100) + Python Worker；
+  4. 自动构建并启动 PostgreSQL 18 + 自动迁移(0001..0013) + Web(:3100) + Python Worker；
   5. 健康检查通过后自动打开浏览器进入登录页与图文帮助中心。
 
 .EXAMPLE

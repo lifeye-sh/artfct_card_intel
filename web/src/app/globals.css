@@ -1,0 +1,62 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --bg-canvas: #f5f6f8;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f0f2f5;
+  --bg-sidebar: #fcfcfd;
+  --border-subtle: #e4e7ec;
+  --border-strong: #d0d5dd;
+  --text-primary: #101828;
+  --text-secondary: #475467;
+  --text-muted: #667085;
+  --accent-primary: #b98a2f;
+  --accent-primary-hover: #9f7525;
+  --accent-soft: #fdf7ea;
+}
+
+.dark {
+  --bg-canvas: #0d1017;
+  --bg-surface: #141923;
+  --bg-subtle: #1b2230;
+  --bg-sidebar: #10141d;
+  --border-subtle: #242d3d;
+  --border-strong: #323e54;
+  --text-primary: #f2f4f7;
+  --text-secondary: #b4bed0;
+  --text-muted: #7f8ca3;
+  --accent-primary: #d9a94b;
+  --accent-primary-hover: #e5bc69;
+  --accent-soft: rgba(217, 169, 75, 0.14);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Dense scrollbar for 87k-card workbench tables */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}

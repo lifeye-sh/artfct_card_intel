@@ -1,0 +1,24 @@
+# Keep Docker build contexts fast and strictly free of local secrets/caches
+**/.git
+**/node_modules
+**/.next
+**/__pycache__
+**/*.pyc
+**/.venv
+**/.pytest_cache
+.run/
+.media-cache/
+.ocr-log-images/
+.db-ops/
+.dropin/
+.staging/
+.failed-payloads/
+.backups/
+deploy/dist/
+web/.env.local
+deploy/.env.prod
+**/*.tsbuildinfo
+*.log
+*.dump
+*.sha256
+*.zip

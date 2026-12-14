@@ -1,0 +1,43 @@
+# Local runtime state & caches
+.run/
+.media-cache/
+.image-cache/
+.ocr-log-images/
+.db-ops/
+.staging/
+.dropin/
+.failed-payloads/
+.backups/
+tmp-uploads/
+web/tmp-uploads/
+
+# Secrets & local environment files
+.env
+.env.local
+.env.*.local
+deploy/.env.prod
+deploy/.env.prod.bak.*
+
+# Build outputs & release artifacts
+node_modules/
+.next/
+.turbo/
+deploy/dist/
+*.tsbuildinfo
+*.zip
+*.sha256
+*.dump
+*.log
+
+# Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+coverage/
+
+# OS metadata
+.DS_Store
+Thumbs.db
+

@@ -1,0 +1,141 @@
+name: ${COMPOSE_PROJECT_NAME:-artfct-card-intel-prod}
+
+services:
+  card-intel-pg:
+    image: ${DOCKER_IMAGE_PREFIX:-}postgres:18-alpine
+    container_name: ${COMPOSE_PROJECT_NAME:-artfct-card-intel-prod}-pg18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${CARD_INTEL_PG_USER:-artfct_card_intel}
+      POSTGRES_PASSWORD: ${CARD_INTEL_PG_PASSWORD:?CARD_INTEL_PG_PASSWORD must be set in .env.prod}
+      POSTGRES_DB: ${CARD_INTEL_PG_DB:-artfct_card_intel}
+      TZ: ${TZ:-Asia/Hong_Kong}
+    ports:
+      - "${CARD_INTEL_PG_BIND:-127.0.0.1}:${CARD_INTEL_PG_PORT:-5439}:5432"
+    volumes:
+      - card_intel_pg18_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${CARD_INTEL_PG_USER:-artfct_card_intel} -d ${CARD_INTEL_PG_DB:-artfct_card_intel}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+    networks:
+      - card-intel-net
+
+  card-intel-migrator:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.worker
+      args:
+        DOCKER_IMAGE_PREFIX: ${DOCKER_IMAGE_PREFIX:-}
+        APT_MIRROR: ${APT_MIRROR:-}
+        PGDG_APT_REPO: ${PGDG_APT_REPO:-}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-}
+    image: artfct/card-intel-worker:${CARD_INTEL_IMAGE_TAG:-latest}
+    container_name: ${COMPOSE_PROJECT_NAME:-artfct-card-intel-prod}-migrator
+    restart: "no"
+    env_file:
+      - path: ${CARD_INTEL_ENV_FILE:-.env.prod}
+        required: true
+    environment:
+      CARD_INTEL_DATABASE_URL: postgresql://${CARD_INTEL_PG_USER:-artfct_card_intel}:${CARD_INTEL_PG_PASSWORD}@card-intel-pg:5432/${CARD_INTEL_PG_DB:-artfct_card_intel}
+    command: ["python", "-u", "scripts/apply_migrations.py", "--wait-sec", "60"]
+    depends_on:
+      card-intel-pg:
+        condition: service_healthy
+    networks:
+      - card-intel-net
+
+  card-intel-web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+      args:
+        DOCKER_IMAGE_PREFIX: ${DOCKER_IMAGE_PREFIX:-}
+        NPM_REGISTRY: ${NPM_REGISTRY:-}
+        APT_MIRROR: ${APT_MIRROR:-}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-}
+    image: artfct/card-intel-web:${CARD_INTEL_IMAGE_TAG:-latest}
+    container_name: ${COMPOSE_PROJECT_NAME:-artfct-card-intel-prod}-web
+    restart: unless-stopped
+    env_file:
+      - path: ${CARD_INTEL_ENV_FILE:-.env.prod}
+        required: true
+    environment:
+      NODE_ENV: production
+      PORT: "3100"
+      CARD_INTEL_DATABASE_URL: postgresql://${CARD_INTEL_PG_USER:-artfct_card_intel}:${CARD_INTEL_PG_PASSWORD}@card-intel-pg:5432/${CARD_INTEL_PG_DB:-artfct_card_intel}
+      CARD_INTEL_MEDIA_CACHE_DIR: /data/media-cache
+      CARD_INTEL_OCR_IMAGES_DIR: /data/ocr-log-images
+      CARD_INTEL_DB_OPS_DIR: /data/db-ops
+    ports:
+      - "${CARD_INTEL_WEB_BIND:-0.0.0.0}:${CARD_INTEL_WEB_PORT:-3100}:3100"
+    volumes:
+      - card_intel_media_cache:/data/media-cache
+      - card_intel_ocr_images:/data/ocr-log-images
+      - card_intel_db_ops_data:/data/db-ops
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      card-intel-pg:
+        condition: service_healthy
+      card-intel-migrator:
+        condition: service_completed_successfully
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+    networks:
+      - card-intel-net
+
+  card-intel-worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.worker
+      args:
+        DOCKER_IMAGE_PREFIX: ${DOCKER_IMAGE_PREFIX:-}
+        APT_MIRROR: ${APT_MIRROR:-}
+        PGDG_APT_REPO: ${PGDG_APT_REPO:-}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-}
+    image: artfct/card-intel-worker:${CARD_INTEL_IMAGE_TAG:-latest}
+    container_name: ${COMPOSE_PROJECT_NAME:-artfct-card-intel-prod}-worker
+    restart: unless-stopped
+    env_file:
+      - path: ${CARD_INTEL_ENV_FILE:-.env.prod}
+        required: true
+    environment:
+      CARD_INTEL_DATABASE_URL: postgresql://${CARD_INTEL_PG_USER:-artfct_card_intel}:${CARD_INTEL_PG_PASSWORD}@card-intel-pg:5432/${CARD_INTEL_PG_DB:-artfct_card_intel}
+      CARD_INTEL_WORKER_CONCURRENCY: ${CARD_INTEL_WORKER_CONCURRENCY:-3}
+      CARD_INTEL_DB_OPS_DIR: /data/db-ops
+    volumes:
+      - card_intel_worker_data:/data
+      - card_intel_db_ops_data:/data/db-ops
+    depends_on:
+      card-intel-pg:
+        condition: service_healthy
+      card-intel-migrator:
+        condition: service_completed_successfully
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+    networks:
+      - card-intel-net
+
+volumes:
+  card_intel_pg18_data:
+  card_intel_media_cache:
+  card_intel_ocr_images:
+  card_intel_worker_data:
+  card_intel_db_ops_data:
+
+networks:
+  card-intel-net:
+    driver: bridge

@@ -1,0 +1,3 @@
+# ARTFCT Card-Intel standalone Python Worker & Migration dependencies
+psycopg[binary]>=3.2,<4
+cryptography>=43,<47

@@ -1,14 +1,16 @@
 import "server-only";
 import crypto from "node:crypto";
-import { queryV1Search } from "./catalog-v1";
+import { queryV1Sealed, queryV1Search } from "./catalog-v1";
 import {
   buildV1ImageProxyUrl,
   gameCodeToBrandLabel,
   langCodeToDisplayLabel,
+  type CanonicalGameCode,
 } from "./catalog-v1-core";
 import { dbQuery } from "./db";
 import { ensureIntegrationSettingsLoaded, getEffectiveSettingSync } from "./integration-settings";
 import { saveOcrLogImages } from "./ocr-log-images";
+import sealedVisualIndexJson from "./sealedVisualIndex.generated.json";
 import {
   buildCardNumberSearchVariants,
   buildOcrMarketPriceSnapshot,
@@ -25,6 +27,7 @@ import {
   GEMINI_OCR_RESPONSE_SCHEMA,
   isRetiredVisionModelSlug,
   languageLabelToLangCode,
+  matchSealedVisualFingerprintEntries,
   normalizeCardNumberForSet,
   normalizeCategory,
   normalizeLanguage,
@@ -52,7 +55,12 @@ import {
   type RecognitionCandidate,
   type RecognizeCardRequestBody,
   type RecognizedIdentityPayload,
+  type SealedVisualFingerprintEntry,
 } from "./ocr-recognize-core";
+
+const SEALED_VISUAL_INDEX: readonly SealedVisualFingerprintEntry[] = Array.isArray(sealedVisualIndexJson)
+  ? (sealedVisualIndexJson as SealedVisualFingerprintEntry[])
+  : [];
 
 export interface CatalogMatchSummary {
   canonicalId: string;
@@ -519,6 +527,7 @@ async function fetchMarketPriceSummaryMap(
              primary_graded_label,
              primary_graded_hkd,
              reference_price_hkd,
+             freshness_status,
              data_source_mode,
              provenance_label,
              as_of_date::text AS as_of_date,
@@ -537,6 +546,47 @@ async function fetchMarketPriceSummaryMap(
   return map;
 }
 
+async function fetchExactGradedRollupPriceHkd(
+  canonicalId: string,
+  gradingOrg?: string,
+  gradingScore?: string,
+): Promise<number | null> {
+  const org = (gradingOrg ?? "").trim().toUpperCase();
+  const scoreMatch = /^(10\+|10(?:\.0)?|9\.5|9(?:\.0)?|8\.5|8(?:\.0)?|[1-7](?:\.5|\.0)?)\b/i.exec(
+    (gradingScore ?? "").trim(),
+  );
+  const gradeNorm = scoreMatch ? scoreMatch[1].replace(/\.0$/, "").toUpperCase() : "";
+  if (!canonicalId || !org || !gradeNorm) return null;
+  if (org === "PSA" && (gradeNorm === "10" || gradeNorm === "9")) return null;
+  try {
+    const res = await dbQuery<{ price_hkd: string }>(
+      `
+      SELECT ROUND(r.median_price * CASE UPPER(r.currency)
+               WHEN 'HKD' THEN 1 WHEN 'JPY' THEN 0.052 WHEN 'TWD' THEN 0.24 WHEN 'CNY' THEN 1.08 ELSE 7.8 END, 2) AS price_hkd
+      FROM price_engine.daily_price_rollups r
+      WHERE r.canonical_id = $1
+        AND COALESCE(r.variant_id, '') = ''
+        AND UPPER(r.condition_type) = 'GRADED'
+        AND UPPER(COALESCE(r.grading_company, '')) = $2
+        AND UPPER(COALESCE(r.grade, '')) = $3
+        AND r.median_price > 0
+        AND r.price_date >= (CURRENT_DATE - INTERVAL '30 days')::date
+        AND (
+          r.source_type IN ('artfct_platform', 'external_live', 'external_chart')
+          OR (r.source_type = 'partner_store_index' AND COALESCE(r.contributing_stores_count, 0) >= 2)
+        )
+      ORDER BY r.price_date DESC, r.sales_volume DESC
+      LIMIT 1
+      `,
+      [canonicalId, org, gradeNorm],
+    );
+    const n = res.rows[0]?.price_hkd != null ? Number(res.rows[0].price_hkd) : NaN;
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
 async function enrichOcrOutputWithMarketPrices(
   catalogMatch: CatalogMatchSummary | null,
   candidates: RecognitionCandidate[],
@@ -544,6 +594,7 @@ async function enrichOcrOutputWithMarketPrices(
     productType?: "graded" | "raw";
     gradingOrg?: string;
     gradingScore?: string;
+    recognitionStatus?: "matched" | "uncertain" | "failed" | "fallback";
   },
 ): Promise<{
   catalogMatch: CatalogMatchSummary | null;
@@ -554,13 +605,25 @@ async function enrichOcrOutputWithMarketPrices(
     catalogMatch?.canonicalId,
     ...candidates.map((c) => c.canonicalId),
   ]);
+  const exactPrimaryTierPrice =
+    catalogMatch && identityContext?.productType === "graded"
+      ? await fetchExactGradedRollupPriceHkd(
+          catalogMatch.canonicalId,
+          identityContext.gradingOrg,
+          identityContext.gradingScore,
+        )
+      : null;
 
-  const enrichedCandidates = candidates.map((cand) => {
+  const recStatus = identityContext?.recognitionStatus ?? "matched";
+  const enrichedCandidates = candidates.map((cand, idx) => {
     const row = cand.canonicalId ? priceMap.get(cand.canonicalId) : undefined;
     const snap = buildOcrMarketPriceSnapshot(row, {
       productType: cand.productType,
       gradingOrg: cand.gradingOrg,
       gradingScore: cand.gradingScore,
+      recognitionStatus: idx === 0 && cand.canonicalId === catalogMatch?.canonicalId ? recStatus : "uncertain",
+      exactTierPriceHKD:
+        idx === 0 && cand.canonicalId === catalogMatch?.canonicalId ? exactPrimaryTierPrice : null,
     });
     return {
       ...cand,
@@ -583,7 +646,11 @@ async function enrichOcrOutputWithMarketPrices(
   }
 
   const primaryRow = priceMap.get(catalogMatch.canonicalId);
-  const primarySnap = buildOcrMarketPriceSnapshot(primaryRow, identityContext);
+  const primarySnap = buildOcrMarketPriceSnapshot(primaryRow, {
+    ...identityContext,
+    recognitionStatus: recStatus,
+    exactTierPriceHKD: exactPrimaryTierPrice,
+  });
   const enrichedCatalogMatch: CatalogMatchSummary = {
     ...catalogMatch,
     referencePriceHKD: primarySnap?.referencePriceHKD ?? null,
@@ -608,6 +675,8 @@ export async function matchRecognizedIdentityInCatalog(
   confidence: number,
   minCatalogConfidence = 0.45,
   pagination?: { page: number; pageSize: number; offset: number },
+  recognitionStatus: "matched" | "uncertain" | "failed" = "matched",
+  sealedIdOverride?: string,
 ): Promise<{
   identity: RecognizedIdentityPayload;
   candidates: RecognitionCandidate[];
@@ -620,6 +689,103 @@ export async function matchRecognizedIdentityInCatalog(
   const signals: string[] = [];
   const gameCode = categoryLabelToGameCode(identity.cardCategory);
   const langCode = languageLabelToLangCode(identity.language);
+
+  // Factory-Sealed Box Alignment Track (visual fingerprint, barcode, or productForm === 'sealed_box')
+  if (sealedIdOverride || identity.productForm === "sealed_box" || identity.barcode) {
+    const sealedRes = await queryV1Sealed({
+      sealedId: sealedIdOverride,
+      barcode: !sealedIdOverride ? identity.barcode : undefined,
+      q: !sealedIdOverride && !identity.barcode ? (identity.cardName || identity.cardSet || undefined) : undefined,
+      brand: sealedIdOverride ? undefined : gameCode,
+      lang: sealedIdOverride ? undefined : (langCode ?? undefined),
+      limit: pageCfg.pageSize,
+      offset: pageCfg.offset,
+    }).catch(() => null);
+    if (sealedRes && sealedRes.products.length > 0) {
+      const topBox = sealedRes.products[0];
+      signals.push(`sealed_box_match:${topBox.sealedCanonicalId}`);
+      const isFreshSealed = topBox.freshnessStatus === "fresh" && topBox.marketPriceHKD != null;
+      const sealedSnap: OcrMarketPriceSnapshot | null =
+        topBox.marketPriceHKD != null
+          ? {
+              currency: "HKD",
+              referencePriceHKD: isFreshSealed ? topBox.marketPriceHKD : null,
+              rawPriceHKD: isFreshSealed ? topBox.marketPriceHKD : null,
+              gradedPriceHKD: null,
+              gradedLabel: null,
+              psa10PriceHKD: null,
+              psa9PriceHKD: null,
+              matchedPriceHKD:
+                recognitionStatus === "matched" && isFreshSealed ? topBox.marketPriceHKD : null,
+              matchedPriceLabel:
+                recognitionStatus === "matched" && isFreshSealed ? "SEALED_BOX" : null,
+              freshnessStatus: topBox.freshnessStatus,
+              verifiedFreshToday: recognitionStatus === "matched" && isFreshSealed,
+              dataSourceMode: topBox.priceTrack ?? "sealed_catalog",
+              provenanceLabel: "ARTFCT Sealed Box Catalog",
+              asOfDate: topBox.priceDate,
+              updatedAt: topBox.priceDate,
+            }
+          : null;
+      const alignedBoxIdentity: RecognizedIdentityPayload = {
+        ...identity,
+        productType: "raw",
+        productForm: "sealed_box",
+        cardCategory: normalizeCategory(topBox.brand),
+        language: normalizeLanguage(topBox.languageLabel),
+        cardName: topBox.name,
+        cardSet: `${topBox.setCode} · ${topBox.seriesEra}`,
+        cardNumber: topBox.productCategory,
+        year: String(topBox.releaseYear),
+        barcode: topBox.barcodes[0] ?? identity.barcode,
+      };
+      const sealedCandidates: RecognitionCandidate[] = sealedRes.products.map((box, idx) => ({
+        canonicalId: box.sealedCanonicalId,
+        sealedCanonicalId: box.sealedCanonicalId,
+        rarity: box.productCategory,
+        imageUrl: box.imageUrl,
+        cardName: box.name,
+        cardSet: `${box.setCode} · ${box.seriesEra}`,
+        cardNumber: box.productCategory,
+        year: String(box.releaseYear),
+        language: normalizeLanguage(box.languageLabel),
+        productType: "raw",
+        productForm: "sealed_box",
+        cardCategory: normalizeCategory(box.brand),
+        gradingOrg: "",
+        gradingScore: "",
+        certNumber: "",
+        referencePriceHKD: box.freshnessStatus === "fresh" ? box.marketPriceHKD : null,
+        rawPriceHKD: box.freshnessStatus === "fresh" ? box.marketPriceHKD : null,
+        marketPrice: idx === 0 ? sealedSnap : null,
+      }));
+      return {
+        identity: alignedBoxIdentity,
+        candidates: sealedCandidates,
+        pagination: buildOcrPaginationMeta(sealedRes.totalCount, pageCfg.page, pageCfg.pageSize),
+        catalogMatch: {
+          canonicalId: topBox.sealedCanonicalId,
+          setId: topBox.setId ?? topBox.setCode,
+          setCode: topBox.setCode,
+          setLabel: `${topBox.setCode} · ${topBox.seriesEra}`,
+          cardNumber: topBox.productCategory,
+          cardName: topBox.name,
+          rarity: topBox.productCategory,
+          imageUrl: topBox.imageUrl,
+          matchReason: sealedIdOverride
+            ? "sealed_visual_fingerprint"
+            : identity.barcode
+              ? "sealed_barcode_exact"
+              : "sealed_catalog_aligned",
+          referencePriceHKD: sealedSnap?.referencePriceHKD ?? null,
+          rawPriceHKD: sealedSnap?.rawPriceHKD ?? null,
+          marketPrice: sealedSnap,
+        },
+        marketPrice: sealedSnap,
+        matchedSignals: signals,
+      };
+    }
+  }
   const promoOverride = resolvePromoSetOverride(identity);
 
   const { set: matchedSet, preserveBarePromoNumber, signal: setSignal } = await resolveSetInCatalog(identity);
@@ -961,7 +1127,7 @@ export async function matchRecognizedIdentityInCatalog(
   const priced = await enrichOcrOutputWithMarketPrices(
     baseCatalogMatch,
     pageCandidates,
-    finalIdentity,
+    { ...finalIdentity, recognitionStatus },
   );
 
   return {
@@ -1396,15 +1562,20 @@ async function persistOcrRecognitionLog(params: {
       ? Math.max(0, Math.min(1, Number(params.confidence.toFixed(3))))
       : null;
 
+  const rawMatched = params.matchedCanonicalId?.trim() || null;
+  const isSealedId = Boolean(rawMatched && rawMatched.startsWith("ARTFCT-SLD-"));
+  const cardCanonicalId = rawMatched && !isSealedId ? rawMatched : null;
+  const sealedCanonicalId = rawMatched && isSealedId ? rawMatched : null;
+
   try {
     await dbQuery(
       `
       INSERT INTO ocr_ops.ocr_recognition_logs (
         recognition_id, caller_service, user_id_hash, batch_job_id,
         provider_model, fallback_chain_used, status, confidence,
-        matched_canonical_id, latency_ms
+        matched_canonical_id, matched_sealed_id, latency_ms
       )
-      VALUES ($1::uuid, $2, $3, $4::uuid, $5, $6::jsonb, $7, $8, $9, $10)
+      VALUES ($1::uuid, $2, $3, $4::uuid, $5, $6::jsonb, $7, $8, $9, $10, $11)
       `,
       [
         recognitionId,
@@ -1415,20 +1586,47 @@ async function persistOcrRecognitionLog(params: {
         JSON.stringify(params.fallbackChain),
         params.status,
         safeConf,
-        params.matchedCanonicalId,
+        cardCanonicalId,
+        sealedCanonicalId,
         Math.max(0, Math.round(params.latencyMs)),
       ],
     );
     return recognitionId;
   } catch (err) {
-    console.warn("[card-intel/ocr] failed to persist ocr_recognition_logs:", err);
-    return null;
+    try {
+      await dbQuery(
+        `
+        INSERT INTO ocr_ops.ocr_recognition_logs (
+          recognition_id, caller_service, user_id_hash, batch_job_id,
+          provider_model, fallback_chain_used, status, confidence,
+          matched_canonical_id, latency_ms
+        )
+        VALUES ($1::uuid, $2, $3, $4::uuid, $5, $6::jsonb, $7, $8, $9, $10)
+        `,
+        [
+          recognitionId,
+          safeCaller,
+          safeUserHash,
+          safeBatchId,
+          params.providerModel.slice(0, 128),
+          JSON.stringify(params.fallbackChain),
+          params.status,
+          safeConf,
+          cardCanonicalId,
+          Math.max(0, Math.round(params.latencyMs)),
+        ],
+      );
+      return recognitionId;
+    } catch (fallbackErr) {
+      console.warn("[card-intel/ocr] failed to persist ocr_recognition_logs:", fallbackErr ?? err);
+      return null;
+    }
   }
 }
 
 async function resolveCandidateSetsForLookup(
   rawSet: string,
-  gameCode: "PTCG" | "OPCG" | "YGO" | null,
+  gameCode: CanonicalGameCode | null,
   langCode: "EN" | "JP" | "TC" | "SC" | null,
 ): Promise<SetMatchRow[]> {
   const trimmed = rawSet.trim();
@@ -1507,7 +1705,137 @@ async function recognizeCardByMetadataHints(params: {
   let matchReason = "";
   let matchedSetLabel = "";
 
-  if (mode === "set_and_number") {
+  if (mode === "sealed_lookup") {
+    let fpMatchedId: string | undefined;
+    let fpTopSimilarity = 0;
+    if (!parsedHints.barcode && parsedHints.visualFingerprint) {
+      const fpHits = matchSealedVisualFingerprintEntries(
+        SEALED_VISUAL_INDEX,
+        parsedHints.visualFingerprint.dhash,
+        parsedHints.visualFingerprint.rgb,
+        5,
+      );
+      if (fpHits.length > 0 && fpHits[0].similarity >= 0.76) {
+        fpMatchedId = fpHits[0].id;
+        fpTopSimilarity = fpHits[0].similarity;
+        signals.push(
+          `sealed_visual_fp:${fpMatchedId}(sim=${fpHits[0].similarity.toFixed(3)},ham=${fpHits[0].hamming})`,
+        );
+      }
+    }
+    const sealedQuery = parsedHints.sealedQueryText || cardSet;
+    const preSealedStatus: "matched" | "uncertain" =
+      parsedHints.barcode || fpMatchedId ? "matched" : "uncertain";
+    const alignedSealed = await matchRecognizedIdentityInCatalog(
+      {
+        productType: "raw",
+        productForm: "sealed_box",
+        cardCategory: gameCode ? normalizeCategory(gameCodeToBrandLabel(gameCode)) : "寶可夢",
+        cardName: sealedQuery,
+        cardSet: sealedQuery,
+        language: langCode ? normalizeLanguage(langCodeToDisplayLabel(langCode)) : "日文",
+        cardNumber,
+        year: "",
+        barcode: parsedHints.barcode,
+        gradingOrg: "",
+        gradingScore: "",
+        certNumber: "",
+      },
+      [],
+      fpMatchedId ? Math.max(0.88, Number(fpTopSimilarity.toFixed(3))) : 0.98,
+      0.45,
+      pagination,
+      preSealedStatus,
+      fpMatchedId,
+    );
+    const latencyMs = Date.now() - startedAt;
+    let hit = alignedSealed.catalogMatch;
+    let sealedMarketPrice = alignedSealed.marketPrice;
+    const sealedStatus: "matched" | "uncertain" | "failed" = hit
+      ? parsedHints.barcode || fpMatchedId || alignedSealed.pagination.total === 1
+        ? "matched"
+        : "uncertain"
+      : "failed";
+    if (
+      sealedStatus === "matched" &&
+      preSealedStatus === "uncertain" &&
+      sealedMarketPrice &&
+      sealedMarketPrice.freshnessStatus === "fresh" &&
+      sealedMarketPrice.rawPriceHKD != null
+    ) {
+      sealedMarketPrice = {
+        ...sealedMarketPrice,
+        matchedPriceHKD: sealedMarketPrice.rawPriceHKD,
+        matchedPriceLabel: "SEALED_BOX",
+        referencePriceHKD: sealedMarketPrice.rawPriceHKD,
+        verifiedFreshToday: true,
+      };
+      if (hit) {
+        hit = { ...hit, referencePriceHKD: sealedMarketPrice.rawPriceHKD, marketPrice: sealedMarketPrice };
+      }
+    }
+    const sealedModelName = fpMatchedId ? "layer1-sealed-fingerprint" : "sealed-direct-lookup";
+    const sealedConf = hit
+      ? sealedStatus === "matched"
+        ? fpMatchedId
+          ? Math.max(0.88, Number(fpTopSimilarity.toFixed(3)))
+          : 0.98
+        : 0.82
+      : 0;
+    const allSealedSignals = [...signals, ...alignedSealed.matchedSignals];
+    const recognitionId =
+      pagination.page === 1
+        ? await persistOcrRecognitionLog({
+            callerService,
+            userIdHash: params.userIdHash,
+            batchJobId: params.batchJobId,
+            providerModel: sealedModelName,
+            status: sealedStatus,
+            confidence: sealedConf,
+            matchedCanonicalId: hit?.canonicalId ?? null,
+            latencyMs,
+            fallbackChain: {
+              requestId: params.requestId ?? null,
+              mode: "sealed_lookup",
+              inputImages: null,
+              parsedHints,
+              hints: params.rawHints ?? null,
+              aiResponse: null,
+              catalogResult: {
+                mode: "sealed_lookup",
+                matchReason: hit?.matchReason ?? null,
+                matchedSignals: allSealedSignals,
+                catalogMatch: hit,
+                marketPrice: sealedMarketPrice,
+                alignedIdentity: alignedSealed.identity,
+                pagination: alignedSealed.pagination,
+                candidates: summarizeCandidatesForLog(alignedSealed.candidates),
+              },
+              matchReason: hit?.matchReason ?? null,
+              matchedSignals: allSealedSignals,
+              alignedIdentity: alignedSealed.identity,
+              diagnostics: hit ? [] : ["原封卡盒專庫未命中對應條碼或視覺特徵"],
+            },
+          })
+        : null;
+    return {
+      recognitionId,
+      status: sealedStatus,
+      source: "catalog-hint-lookup",
+      tier: 1,
+      model: sealedModelName,
+      confidence: sealedConf,
+      canonicalId: hit?.canonicalId ?? null,
+      rarity: hit?.rarity ?? null,
+      swappedFrontBack: false,
+      identity: alignedSealed.identity,
+      candidates: alignedSealed.candidates,
+      pagination: alignedSealed.pagination,
+      catalogMatch: hit,
+      marketPrice: sealedMarketPrice,
+      latencyMs,
+    };
+  } else if (mode === "set_and_number") {
     const sets = await resolveCandidateSetsForLookup(cardSet, gameCode, langCode);
     if (sets.length > 0) {
       matchedSetLabel = formatSetLabel(sets[0]);
@@ -1710,8 +2038,9 @@ async function recognizeCardByMetadataHints(params: {
   const top = rows[0];
   const topLang = normalizeLanguage(langCodeToDisplayLabel(top.language));
   const topCategory = normalizeCategory(gameCodeToBrandLabel(top.game_code));
+  const hasLayer1Slab = Boolean(parsedHints.gradingOrg);
   const baseIdentity: RecognizedIdentityPayload = {
-    productType: "raw",
+    productType: hasLayer1Slab ? "graded" : "raw",
     cardCategory: topCategory,
     cardName: pickCardNameForLanguage(top, topLang),
     cardSet: formatSetLabel(top),
@@ -1719,9 +2048,9 @@ async function recognizeCardByMetadataHints(params: {
     cardNumber: top.card_number,
     year: top.release_year ? String(top.release_year) : "",
     rarity: top.rarity ?? undefined,
-    gradingOrg: "",
-    gradingScore: "",
-    certNumber: "",
+    gradingOrg: parsedHints.gradingOrg ?? "",
+    gradingScore: parsedHints.gradingScore ?? "",
+    certNumber: parsedHints.certNumber ?? "",
   };
 
   const candidates = rows.map((r) => rowToCandidate(r, baseIdentity));
@@ -1760,7 +2089,7 @@ async function recognizeCardByMetadataHints(params: {
   const priced = await enrichOcrOutputWithMarketPrices(
     baseCatalogMatch,
     candidates,
-    baseIdentity,
+    { ...baseIdentity, recognitionStatus: status },
   );
   const catalogMatch = priced.catalogMatch ?? baseCatalogMatch;
   const enrichedCandidates = priced.candidates;
@@ -2164,15 +2493,16 @@ export async function recognizeCardFromCatalogService(
 
   if (modelHit) {
     const rawIdentity = modelHit.data.identity;
+    const finalStatus = modelHit.data.status;
     const aligned = await matchRecognizedIdentityInCatalog(
       rawIdentity,
       modelHit.data.candidates,
       modelHit.data.confidence,
       minCatalogConfidence,
       pagination,
+      finalStatus,
     );
     const latencyMs = Date.now() - startedAt;
-    const finalStatus = modelHit.data.status;
     const matchedCanonicalId = aligned.catalogMatch?.canonicalId ?? null;
     const preGeneratedId = crypto.randomUUID();
     const inputImages = await saveOcrLogImages(preGeneratedId, frontPart, backPart);

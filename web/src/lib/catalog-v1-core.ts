@@ -2,6 +2,7 @@ export type UiSetCategory = "expansion" | "deck" | "promo";
 export type UiLocale = "zh-HK" | "en" | "ja" | "zh-CN";
 export type CatalogSortKey = "price_desc" | "price_asc" | "number";
 export type GradingAgencyCode = "PSA" | "BGS" | "CGC" | "TAG" | "ACE" | "ARS" | "GEA";
+export type CanonicalGameCode = "PTCG" | "OPCG" | "YGO" | "LOR" | "RFB" | "MTG" | "WS" | "UA";
 export type RealTimeframeKey = "15D" | "1M" | "3M" | "6M" | "1Y" | "ALL";
 
 export interface ChartSeriesPoint {
@@ -9,6 +10,17 @@ export interface ChartSeriesPoint {
   isoDate: string;
   priceHKD: number;
 }
+
+export const ALL_EIGHT_GAME_CODES: readonly CanonicalGameCode[] = [
+  "PTCG",
+  "OPCG",
+  "YGO",
+  "LOR",
+  "RFB",
+  "MTG",
+  "WS",
+  "UA",
+];
 
 export const SEVEN_GRADING_AGENCIES: readonly GradingAgencyCode[] = [
   "PSA",
@@ -20,18 +32,93 @@ export const SEVEN_GRADING_AGENCIES: readonly GradingAgencyCode[] = [
   "GEA",
 ];
 
+const PLACEHOLDER_TC_RE = /(?:寶可夢|宝可梦)系列\s*\(|官方構築牌組\s*\(/;
+
+export function isPlaceholderTcTitle(value: string | null | undefined): boolean {
+  if (!value) return false;
+  return PLACEHOLDER_TC_RE.test(value);
+}
+
 export function normalizeGameCodeInput(raw: string | null | undefined): string {
   const trimmed = (raw ?? "").trim();
   if (!trimmed) return "";
   const lower = trimmed.toLowerCase();
-  if (lower === "ptcg" || lower === "pokemon" || lower === "pokémon" || trimmed.includes("寶可夢") || trimmed.includes("宝可梦")) {
+  if (
+    lower === "ptcg" ||
+    lower === "pokemon" ||
+    lower === "pokémon" ||
+    trimmed.includes("寶可夢") ||
+    trimmed.includes("宝可梦")
+  ) {
     return "PTCG";
   }
-  if (lower === "opcg" || lower === "onepiece" || lower === "one-piece" || lower === "optcg" || trimmed.includes("海賊") || trimmed.includes("海贼")) {
+  if (
+    lower === "opcg" ||
+    lower === "onepiece" ||
+    lower === "one-piece" ||
+    lower === "one piece" ||
+    lower === "optcg" ||
+    trimmed.includes("海賊") ||
+    trimmed.includes("海贼") ||
+    trimmed.includes("航海王")
+  ) {
     return "OPCG";
   }
-  if (lower === "ygo" || lower === "yugioh" || lower === "yu-gi-oh" || trimmed.includes("遊戲王") || trimmed.includes("游戏王")) {
+  if (
+    lower === "ygo" ||
+    lower === "yugioh" ||
+    lower === "yu-gi-oh" ||
+    lower === "yu-gi-oh!" ||
+    trimmed.includes("遊戲王") ||
+    trimmed.includes("游戏王")
+  ) {
     return "YGO";
+  }
+  if (
+    lower === "lor" ||
+    lower === "lorcana" ||
+    lower === "disney lorcana" ||
+    trimmed.includes("洛卡納") ||
+    trimmed.includes("洛卡纳")
+  ) {
+    return "LOR";
+  }
+  if (
+    lower === "rfb" ||
+    lower === "riftbound" ||
+    trimmed.includes("符文戰場") ||
+    trimmed.includes("符文战场")
+  ) {
+    return "RFB";
+  }
+  if (
+    lower === "mtg" ||
+    lower === "magic" ||
+    lower === "magic: the gathering" ||
+    trimmed.includes("魔法風雲會") ||
+    trimmed.includes("魔法风云会") ||
+    trimmed.includes("萬智牌") ||
+    trimmed.includes("万智牌")
+  ) {
+    return "MTG";
+  }
+  if (
+    lower === "ws" ||
+    lower === "weiss" ||
+    lower === "weiss schwarz" ||
+    lower === "weiß schwarz" ||
+    trimmed.includes("黑白雙翼") ||
+    trimmed.includes("黑白双翼")
+  ) {
+    return "WS";
+  }
+  if (
+    lower === "ua" ||
+    lower === "union arena" ||
+    lower === "union-arena" ||
+    lower === "unionarena"
+  ) {
+    return "UA";
   }
   return trimmed.toUpperCase();
 }
@@ -52,6 +139,11 @@ export function gameCodeToBrandLabel(gameCode: string): string {
   if (upper === "PTCG") return "寶可夢";
   if (upper === "OPCG") return "海賊王";
   if (upper === "YGO") return "遊戲王";
+  if (upper === "LOR") return "迪士尼洛卡納";
+  if (upper === "RFB") return "符文戰場";
+  if (upper === "MTG") return "魔法風雲會";
+  if (upper === "WS") return "黑白雙翼";
+  if (upper === "UA") return "Union Arena";
   return upper || "寶可夢";
 }
 
@@ -99,7 +191,14 @@ export function buildTimeframeWindows(
   };
 }
 
-const ALLOWED_MEDIA_ROOTS = new Set(["cards", "sets", "symbols", "_archive"]);
+const ALLOWED_MEDIA_ROOTS = new Set([
+  "cards",
+  "sets",
+  "symbols",
+  "sealed",
+  "pack_covers",
+  "_archive",
+]);
 
 export function sanitizeMediaRelativePath(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -156,13 +255,6 @@ export function computeSetCoverageRank(s: RankableSet): number {
   return 0;
 }
 
-/**
- * Mirrors App v2 `CatalogBrowser.orderCategorySets`:
- *   1. Populated sets before 0-card empty shells
- *   2. Higher coverage rank first (mainstream + art + price)
- *   3. Higher `flagshipPriority` first (admin-tunable!)
- *   4. Newer `releaseDate` first
- */
 export function orderCatalogSets<T extends RankableSet>(sets: readonly T[]): T[] {
   return [...sets].sort((a, b) => {
     const aPop = a.cardCount > 0 ? 1 : 0;
@@ -193,7 +285,12 @@ export function pickLocalizedCardName(
   },
   uiLang: UiLocale,
 ): string {
-  const clean = (v?: string | null) => (v && v.trim() ? v.trim() : null);
+  const clean = (v?: string | null) => {
+    if (!v || !v.trim()) return null;
+    const t = v.trim();
+    if (isPlaceholderTcTitle(t)) return null;
+    return t;
+  };
   if (uiLang === "zh-HK") {
     return clean(names.nameTc) ?? clean(names.nameSc) ?? clean(names.nameJp) ?? clean(names.nameEn) ?? "未命名卡牌";
   }
@@ -398,13 +495,11 @@ export function extractCharacterBaseName(rawName: string | null | undefined): st
     .replace(/\s+/g, " ")
     .trim();
 
-  // Tag Team cards ("Charizard & Braixen GX" -> "Charizard")
   if (/\s+&\s+/.test(cleaned)) {
     const first = cleaned.split(/\s+&\s+/)[0]?.trim();
     if (first && first.length >= 2) cleaned = first;
   }
 
-  // Strip EN & CJK/JP prefixes repeatedly when a character name still remains
   for (let i = 0; i < 4; i += 1) {
     const afterCjk = cleaned.replace(RELATED_CHARACTER_PREFIX_CJK, "").trim();
     const afterEn = afterCjk.replace(RELATED_CHARACTER_PREFIX_EN, "").trim();
@@ -415,7 +510,6 @@ export function extractCharacterBaseName(rawName: string | null | undefined): st
     }
   }
 
-  // Strip mechanic/print suffixes repeatedly (both spaced/hyphenated EN and glued CJK/Kana)
   for (let i = 0; i < 5; i += 1) {
     let next = cleaned.replace(RELATED_CHARACTER_SUFFIX_EN, "").trim();
     next = next.replace(RELATED_CHARACTER_SUFFIX_CJK_GLUED, "").trim();
@@ -434,10 +528,6 @@ function escapeRegExpLiteral(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/**
- * Checks whether a cardName contains the target character name on a clean boundary
- * (e.g. "Mew" must NOT match "Mewtwo", and "ミュウ" must NOT match "ミュウツー").
- */
 export function matchesCharacterBoundary(
   cardName: string | null | undefined,
   characterName: string,
@@ -452,7 +542,6 @@ export function matchesCharacterBoundary(
     return re.test(hay);
   }
 
-  // Guard Katakana "ミュウ" from falsely matching "ミュウツー"
   if (needle === "ミュウ") {
     return /ミュウ(?!ツ)/.test(hay);
   }
@@ -518,7 +607,6 @@ export function rankAndDedupeRelatedCards<T extends RankableRelatedCard>(
   const langUpper = (anchorLang ?? "").trim().toUpperCase();
 
   const sorted = [...cards].sort((a, b) => {
-    // Default rule: strictly sort by market price descending (priced cards before unpriced)
     const valDiff = priceOf(b) - priceOf(a);
     if (valDiff !== 0) return valDiff;
     const imgDiff = Number(Boolean(b.imageUrl)) - Number(Boolean(a.imageUrl));

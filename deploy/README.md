@@ -1,6 +1,6 @@
 # ARTFCT Card-Intel 独立生产部署指南
 
-本目录提供 `services/card-intel` 的**完全独立生产部署套件**（不依赖 `artfct-app` 主仓库或 App 原型目录），覆盖 **PostgreSQL 18（6 独立 Schema）+ 自动幂等迁移（`0001`–`0010`）+ Next.js 16 Standalone Web 管理台与 `/api/v1/*` 接口（`:3100`）+ 独立 Python 采集与纯库灾备 Worker（13 个连接器 + `db_ops` 异步托管）**。
+本目录提供 `services/card-intel`（`v2.6.0`）的**完全独立生产部署套件**（不依赖 `artfct-app` 主仓库或 App 原型目录），覆盖 **PostgreSQL 18（6 独立 Schema、8 大品牌与 872 款原封卡盒专库）+ 自动幂等迁移（`0001`–`0013`）+ Next.js 16 Standalone Web 管理台与 `/api/v1/*` 接口（`:3100`，内置 Python `db_ops` 虚拟环境与繁简双语切换）+ 独立 Python 采集与纯库灾备 Worker（13 个连接器 + `db_ops` 异步托管）**。
 
 ---
 
@@ -12,7 +12,8 @@
 | `quick-install.ps1` | **Windows 傻瓜式交互安装与运维向导**（自动拉起 Docker Desktop、端口冲突检测、自动生成安全配置、一键安装/启停/状态/备份/升级；打包后在根目录生成双击 `.cmd` 快捷入口） |
 | `install.sh` | **Linux / macOS 傻瓜式一键安装与运维脚本**（零 Python/Node 依赖，仅需 Docker，支持交互向导与 `--yes` 静默装；打包后同步置于安装包根目录） |
 | `docker-compose.prod.yml` | 生产全容器编排（`card-intel-pg` + `card-intel-migrator` + `card-intel-web` + `card-intel-worker`），含健康检查、数据卷持久化（含 `card_intel_db_ops_data` 与 `card_intel_ocr_images` 持久化卷）与日志轮转 |
-| `Dockerfile.web` | Next.js 16 `output: "standalone"` 多阶段生产镜像（非 root UID `1001` 运行、持久化 `/data/ocr-log-images`、内置 `/api/v1/sets?limit=1` 健康检查） |
+| `docker-compose.local-media.override.yml` | 可选本机只读 `media_cache` 挂载覆盖文件（通过 `CARD_INTEL_HOST_MEDIA_DIR` 启用，本机/内网预演零 OSS 流量费） |
+| `Dockerfile.web` | Next.js 16 `output: "standalone"` 多阶段生产镜像（非 root UID `1001` 运行、支持 `NEXT_PUBLIC_DEFAULT_ADMIN_LOCALE` 构建参数、内置 `/opt/card-intel-venv` Python `db_ops` 运行时与 `/api/v1/sets?limit=1` 健康检查） |
 | `Dockerfile.worker` | Python 3.12 Worker & Migrator 镜像（仅依赖 `psycopg[binary]`、`cryptography` 与 PGDG `postgresql-client-18`，打包 `worker/` 与 `db_ops/`） |
 | `.env.prod.example` | 生产环境变量模板（禁止提交 `.env.prod`） |
 | `deploy.sh` | **Linux / macOS 专业部署脚本**（`init / up / update / migrate / backup / restore / status / logs / down`，无 Python 环境也可纯 `awk` 运行） |
@@ -36,7 +37,7 @@ chmod +x deploy.sh
 # 2. 按需查看/修改 deploy/.env.prod（确认端口、登录口令；OSS / AI 视觉 / 采集 API Key 也可上线后在 /settings 与 /ai-ocr 网页加密录入）
 # vi .env.prod
 
-# 3. 一键构建、自动执行 0001..0010 幂等迁移、启动 Web (:3100) 与 Worker 并健康验收
+# 3. 一键构建、自动执行 0001..0013 幂等迁移、启动 Web (:3100) 与 Worker 并健康验收
 ./deploy.sh up
 
 # 4. 查看运行状态与日志

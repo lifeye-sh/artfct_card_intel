@@ -28,6 +28,12 @@ interface SearchHit {
   langCode: string;
 }
 
+function catalogItemHref(canonicalId: string): string {
+  return canonicalId.startsWith("ARTFCT-SLD-")
+    ? `/catalog?domain=sealed&q=${encodeURIComponent(canonicalId)}`
+    : `/catalog/cards/${encodeURIComponent(canonicalId)}`;
+}
+
 interface StoredImageMeta {
   relativePath?: string;
   mimeType?: string;
@@ -292,9 +298,38 @@ export function OcrClient() {
     }
     setSearchingCards(true);
     try {
-      const res = await fetch(`/api/v1/search?q=${encodeURIComponent(q)}&limit=8`, { cache: "no-store" });
-      const json = (await res.json()) as { results?: SearchHit[] };
-      setCardSearchHits(Array.isArray(json.results) ? json.results : []);
+      const [cardRes, sealedRes] = await Promise.all([
+        fetch(`/api/v1/search?q=${encodeURIComponent(q)}&limit=8`, { cache: "no-store" }),
+        fetch(`/api/v1/sealed?q=${encodeURIComponent(q)}&limit=6&includeContents=false`, { cache: "no-store" }),
+      ]);
+      const [cardJson, sealedJson] = (await Promise.all([
+        cardRes.json().catch(() => ({})),
+        sealedRes.json().catch(() => ({})),
+      ])) as [
+        { results?: SearchHit[] },
+        {
+          products?: Array<{
+            sealedCanonicalId: string;
+            name: string;
+            setCode: string;
+            productCategory: string;
+            langCode: string;
+          }>;
+        },
+      ];
+      const sealedHits: SearchHit[] = Array.isArray(sealedJson.products)
+        ? sealedJson.products.map((box) => ({
+            canonicalId: box.sealedCanonicalId,
+            name: `[卡盒] ${box.name}`,
+            setCode: box.setCode,
+            cardNumber: box.productCategory,
+            langCode: box.langCode,
+          }))
+        : [];
+      const cardHits = Array.isArray(cardJson.results) ? cardJson.results : [];
+      setCardSearchHits(
+        q.toUpperCase().startsWith("ARTFCT-SLD-") ? [...sealedHits, ...cardHits] : [...cardHits, ...sealedHits],
+      );
     } finally {
       setSearchingCards(false);
     }
@@ -747,7 +782,7 @@ export function OcrClient() {
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5">
                                   <Link
-                                    href={`/catalog/cards/${encodeURIComponent(String(p.predicted_canonical_id))}`}
+                                    href={catalogItemHref(String(p.predicted_canonical_id))}
                                     className="truncate font-medium text-[var(--text-primary)] hover:text-[var(--accent-primary)] hover:underline"
                                   >
                                     {String(p.predicted_card_name ?? "已命中")}
@@ -1181,10 +1216,13 @@ export function OcrClient() {
                                           最佳命中
                                         </span>
                                         <Link
-                                          href={`/catalog/cards/${encodeURIComponent(String(p.predicted_canonical_id))}`}
+                                          href={catalogItemHref(String(p.predicted_canonical_id))}
                                           className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[var(--accent-primary)] hover:underline"
                                         >
-                                          打开单卡详情 <ExternalLink className="h-3 w-3" />
+                                          {String(p.predicted_canonical_id).startsWith("ARTFCT-SLD-")
+                                            ? "打开卡盒图鉴"
+                                            : "打开单卡详情"}{" "}
+                                          <ExternalLink className="h-3 w-3" />
                                         </Link>
                                       </div>
                                       <div className="font-semibold text-[var(--text-primary)]">
@@ -1202,18 +1240,41 @@ export function OcrClient() {
                                       </div>
                                       {(() => {
                                         const cm = catalogRes?.catalogMatch;
-                                        const refP = formatHkdPrice(cm?.referencePriceHKD ?? p.predicted_reference_price_hkd);
+                                        const mp = cm?.marketPrice;
+                                        const alignedProdType = signals?.alignedIdentity?.productType ?? rawId?.productType;
+                                        const alignedOrg = signals?.alignedIdentity?.gradingOrg ?? rawId?.gradingOrg;
+                                        const alignedScore = signals?.alignedIdentity?.gradingScore ?? rawId?.gradingScore;
+                                        const rawMatchedHkd =
+                                          mp !== undefined && mp !== null
+                                            ? mp.matchedPriceHKD
+                                            : cm !== undefined && cm !== null
+                                              ? cm.referencePriceHKD
+                                              : statusStr === "matched" && alignedProdType !== "graded" && !alignedOrg
+                                                ? p.predicted_reference_price_hkd
+                                                : null;
+                                        const matchedP = statusStr === "matched" ? formatHkdPrice(rawMatchedHkd) : null;
+                                        const matchedLbl = mp?.matchedPriceLabel ?? null;
+                                        const isGradedUnpriced =
+                                          statusStr === "matched" &&
+                                          (alignedProdType === "graded" || Boolean(alignedOrg)) &&
+                                          !matchedP;
+                                        const unpricedGradeTitle =
+                                          [alignedOrg, alignedScore].filter(Boolean).join(" ") || matchedLbl || "该评级";
                                         const rawP = formatHkdPrice(cm?.rawPriceHKD ?? p.predicted_raw_nm_hkd);
                                         const grdP = formatHkdPrice(cm?.gradedPriceHKD ?? p.predicted_graded_hkd);
                                         const grdLbl = cm?.gradedLabel ?? (typeof p.predicted_graded_label === "string" ? p.predicted_graded_label : "PSA 10");
-                                        if (!refP && !rawP && !grdP) return null;
+                                        if (!matchedP && !isGradedUnpriced && !rawP && !grdP) return null;
                                         return (
                                           <div className="flex flex-wrap items-center gap-1 pt-0.5 font-mono text-[10px]">
-                                            {refP && (
+                                            {matchedP ? (
                                               <span className="rounded bg-emerald-600/15 px-1.5 py-0.5 font-semibold text-emerald-700 dark:text-emerald-300">
-                                                参考 {refP}
+                                                匹配行情{matchedLbl ? ` (${matchedLbl})` : ""} {matchedP}
                                               </span>
-                                            )}
+                                            ) : isGradedUnpriced ? (
+                                              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-semibold text-amber-700 dark:text-amber-300">
+                                                暂无 {unpricedGradeTitle} 近期行情
+                                              </span>
+                                            ) : null}
                                             {rawP && (
                                               <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[var(--text-secondary)]">
                                                 RAW {rawP}
@@ -1292,7 +1353,7 @@ export function OcrClient() {
                                               <div className="flex items-center gap-1.5">
                                                 {cand.canonicalId ? (
                                                   <Link
-                                                    href={`/catalog/cards/${encodeURIComponent(cand.canonicalId)}`}
+                                                    href={catalogItemHref(cand.canonicalId)}
                                                     className="truncate font-medium text-[var(--text-primary)] hover:text-[var(--accent-primary)] hover:underline"
                                                   >
                                                     {cand.cardName || "—"}
@@ -1318,7 +1379,9 @@ export function OcrClient() {
                                                 </div>
                                               )}
                                               {(() => {
-                                                const refP = formatHkdPrice(cand.referencePriceHKD ?? cand.marketPrice?.referencePriceHKD);
+                                                const refP = formatHkdPrice(
+                                                  cand.marketPrice ? cand.marketPrice.matchedPriceHKD : cand.referencePriceHKD,
+                                                );
                                                 const rawP = formatHkdPrice(cand.rawPriceHKD ?? cand.marketPrice?.rawPriceHKD);
                                                 const grdP = formatHkdPrice(cand.gradedPriceHKD ?? cand.marketPrice?.gradedPriceHKD);
                                                 const grdLbl = cand.gradedLabel ?? cand.marketPrice?.gradedLabel ?? "PSA 10";
@@ -1327,7 +1390,7 @@ export function OcrClient() {
                                                   <div className="mt-0.5 flex flex-wrap items-center gap-1 font-mono text-[9.5px]">
                                                     {refP && (
                                                       <span className="font-semibold text-emerald-700 dark:text-emerald-300">
-                                                        参考 {refP}
+                                                        匹配 {refP}
                                                       </span>
                                                     )}
                                                     {rawP && (

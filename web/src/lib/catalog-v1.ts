@@ -6,6 +6,7 @@ import {
   calculateAgencyGradingEv,
   extractCharacterBaseName,
   gameCodeToBrandLabel,
+  isPlaceholderTcTitle,
   langCodeToDisplayLabel,
   mapReleaseGroupToUiCategory,
   matchesCharacterBoundary,
@@ -90,12 +91,74 @@ export interface V1CardItem {
   gradedLabel: string | null;
   referencePriceHKD: number | null;
   referenceCondition: string | null;
+  freshnessStatus?: "fresh" | "stale" | null;
+  asOfDate?: string | null;
   dataSourceMode: string | null;
   provenanceLabel: string | null;
   matchedAlias?: string | null;
   catalogOrigin: "OFFICIAL_CATALOG";
   source: "postgresql";
   lockedFields?: string[];
+}
+
+export interface V1SealedBoxContentItem {
+  contentId: string;
+  slotType: "PROMO_CARD" | "BOOSTER_PACK" | "DECK" | "ACCESSORY";
+  cardCanonicalId: string | null;
+  cardNumberHint: string | null;
+  label: string;
+  labelTc: string;
+  labelSc: string;
+  labelEn: string;
+  labelJp: string | null;
+  quantity: number;
+  cardImageUrl: string | null;
+}
+
+export interface V1SealedProductItem {
+  sealedId: string;
+  sealedCanonicalId: string;
+  gameCode: string;
+  brand: string;
+  language: string;
+  langCode: string;
+  languageLabel: string;
+  productCategory: "SPECIAL_BOX" | "BOOSTER_BOX" | "ETB_UPC" | "DECK_GIFT_SET" | "BLISTER_COLLECTION";
+  setId: string | null;
+  setCode: string;
+  seriesEra: string;
+  name: string;
+  nameTc: string;
+  nameSc: string;
+  nameEn: string;
+  nameJp: string | null;
+  releaseDate: string | null;
+  releaseYear: number;
+  msrpCurrency: string | null;
+  msrpAmount: number | null;
+  packsCount: number | null;
+  promoCardsCount: number;
+  shrinkWrapStandard: string;
+  imagePath: string | null;
+  imageUrl: string | null;
+  marketPriceHKD: number | null;
+  low30dHKD: number | null;
+  high30dHKD: number | null;
+  priceDate: string | null;
+  priceTrack: "verified_market_snapshot" | "msrp_reference" | null;
+  freshnessStatus: "fresh" | "stale" | null;
+  barcodes: string[];
+  contents: V1SealedBoxContentItem[];
+  catalogOrigin: string;
+  source: "postgresql";
+  lockedFields?: string[];
+}
+
+function cleanTcSetTitle(rawTc: string | null | undefined): string | null {
+  if (!rawTc || !rawTc.trim()) return null;
+  const trimmed = rawTc.trim();
+  if (isPlaceholderTcTitle(trimmed)) return null;
+  return trimmed;
 }
 
 export async function queryV1Sets(params: {
@@ -169,22 +232,27 @@ export async function queryV1Sets(params: {
 
   const items: V1SetItem[] = setsRes.rows.map((r) => {
     const setId = String(r.set_id);
+    const cleanTc = cleanTcSetTitle(r.set_name_tc as string | null);
     const namePrimary =
       (r.set_name_primary as string | null) ??
       (r.set_name_en as string | null) ??
       (r.set_name_jp as string | null) ??
       String(r.set_code);
+    const langCode = String(r.language);
+    const displayName =
+      langCode === "EN"
+        ? ((r.set_name_en as string | null) ?? namePrimary)
+        : (cleanTc ?? namePrimary);
     const coverPath = (r.cover_image_path as string | null) ?? null;
     const symbolPath = (r.symbol_image_path as string | null) ?? null;
     const gameCode = String(r.game_code);
-    const langCode = String(r.language);
     const seriesEra = (r.series_era as string | null) ?? null;
     return {
       id: setId,
       code: String(r.set_code),
-      label: `${String(r.set_code)} · ${namePrimary}`,
-      name: namePrimary,
-      nameTc: (r.set_name_tc as string | null) ?? null,
+      label: `${String(r.set_code)} · ${displayName}`,
+      name: displayName,
+      nameTc: cleanTc,
       nameJp: (r.set_name_jp as string | null) ?? null,
       nameEn: (r.set_name_en as string | null) ?? null,
       nameSc: (r.set_name_sc as string | null) ?? null,
@@ -217,7 +285,6 @@ export async function queryV1Sets(params: {
 
   const ordered = orderCatalogSets(items);
 
-  // Build era summaries aligned with taxonomy order
   const eraCounts = new Map<string, number>();
   for (const s of ordered) {
     const key = s.seriesEra || "Other";
@@ -322,9 +389,10 @@ export async function queryV1Cards(params: {
       SELECT c.canonical_id, c.set_id, c.set_code, c.game_code, c.language,
              c.card_number, c.sort_number, c.name_jp, c.name_en, c.name_sc, c.name_tc,
              c.rarity, c.card_type, c.illustrator, c.image_path,
-             s.set_name_primary, s.release_year,
+             s.set_name_primary, s.set_name_tc, s.release_year,
              cps.raw_nm_hkd, cps.primary_graded_hkd, cps.primary_graded_label,
-             cps.reference_price_hkd, cps.data_source_mode, cps.provenance_label
+             cps.reference_price_hkd, cps.freshness_status, cps.as_of_date::text AS as_of_date,
+             cps.data_source_mode, cps.provenance_label
       FROM catalog.cards c
       LEFT JOIN catalog.sets s ON s.set_id = c.set_id
       LEFT JOIN price_engine.card_price_summary cps ON cps.canonical_id = c.canonical_id
@@ -369,12 +437,15 @@ export async function queryV1Cards(params: {
     };
     const imgPath = (r.image_path as string | null) ?? null;
     const setCode = String(r.set_code ?? "");
-    const setName = (r.set_name_primary as string | null) ?? setCode;
+    const setName =
+      cleanTcSetTitle(r.set_name_tc as string | null) ??
+      (r.set_name_primary as string | null) ??
+      setCode;
     const cardNumber = String(r.card_number ?? "");
     const langCode = String(r.language);
     const rawPriceHKD = r.raw_nm_hkd != null ? Number(r.raw_nm_hkd) : null;
     const gradedPriceHKD = r.primary_graded_hkd != null ? Number(r.primary_graded_hkd) : null;
-    const gradedLabel = (r.primary_graded_label as string | null) ?? "PSA 10";
+    const gradedLabel = (r.primary_graded_label as string | null) ?? (gradedPriceHKD != null ? "PSA 10" : null);
     return {
       cardId: cid,
       canonicalId: cid,
@@ -407,6 +478,8 @@ export async function queryV1Cards(params: {
       gradedLabel,
       referencePriceHKD: r.reference_price_hkd != null ? Number(r.reference_price_hkd) : null,
       referenceCondition: rawPriceHKD != null ? "RAW" : gradedPriceHKD != null ? gradedLabel : null,
+      freshnessStatus: (r.freshness_status as "fresh" | "stale" | null) ?? null,
+      asOfDate: (r.as_of_date as string | null) ?? null,
       dataSourceMode: (r.data_source_mode as string | null) ?? null,
       provenanceLabel: (r.provenance_label as string | null) ?? null,
       catalogOrigin: "OFFICIAL_CATALOG",
@@ -451,7 +524,6 @@ export async function queryV1Search(params: {
     };
   }
 
-  // 1. Check community_slang_entries first (unless raw=true)
   const slangRes = params.raw
     ? { rows: [] as Array<{ slang_id: string; display_hint: string | null; canonical_name: string; slang_terms: string[]; canonical_ids: string[]; target_queries: string[] }> }
     : await dbQuery<{
@@ -536,9 +608,10 @@ export async function queryV1Search(params: {
     SELECT c.canonical_id, c.set_id, c.set_code, c.game_code, c.language,
            c.card_number, c.sort_number, c.name_jp, c.name_en, c.name_sc, c.name_tc,
            c.rarity, c.card_type, c.illustrator, c.image_path,
-           s.set_name_primary, s.release_year,
+           s.set_name_primary, s.set_name_tc, s.release_year,
            cps.raw_nm_hkd, cps.primary_graded_hkd, cps.primary_graded_label,
-           cps.reference_price_hkd, cps.data_source_mode, cps.provenance_label
+           cps.reference_price_hkd, cps.freshness_status, cps.as_of_date::text AS as_of_date,
+           cps.data_source_mode, cps.provenance_label
     FROM catalog.cards c
     LEFT JOIN catalog.sets s ON s.set_id = c.set_id
     LEFT JOIN price_engine.card_price_summary cps ON cps.canonical_id = c.canonical_id
@@ -591,12 +664,15 @@ export async function queryV1Search(params: {
     };
     const imgPath = (r.image_path as string | null) ?? null;
     const setCode = String(r.set_code ?? "");
-    const setName = (r.set_name_primary as string | null) ?? setCode;
+    const setName =
+      cleanTcSetTitle(r.set_name_tc as string | null) ??
+      (r.set_name_primary as string | null) ??
+      setCode;
     const cardNumber = String(r.card_number ?? "");
     const langCode = String(r.language);
     const rawPriceHKD = r.raw_nm_hkd != null ? Number(r.raw_nm_hkd) : null;
     const gradedPriceHKD = r.primary_graded_hkd != null ? Number(r.primary_graded_hkd) : null;
-    const gradedLabel = (r.primary_graded_label as string | null) ?? "PSA 10";
+    const gradedLabel = (r.primary_graded_label as string | null) ?? (gradedPriceHKD != null ? "PSA 10" : null);
     return {
       cardId: cid,
       canonicalId: cid,
@@ -629,6 +705,8 @@ export async function queryV1Search(params: {
       gradedLabel,
       referencePriceHKD: r.reference_price_hkd != null ? Number(r.reference_price_hkd) : null,
       referenceCondition: rawPriceHKD != null ? "RAW" : gradedPriceHKD != null ? gradedLabel : null,
+      freshnessStatus: (r.freshness_status as "fresh" | "stale" | null) ?? null,
+      asOfDate: (r.as_of_date as string | null) ?? null,
       dataSourceMode: (r.data_source_mode as string | null) ?? null,
       provenanceLabel: (r.provenance_label as string | null) ?? null,
       matchedAlias,
@@ -651,25 +729,41 @@ export async function queryV1Search(params: {
   };
 }
 
+/**
+ * Queries craft variants (`Master Ball`, `Poke Ball`, Parallel foils) strictly using
+ * verified fresh `price_engine.daily_price_rollups` — ZERO `catalog.market_snapshots` fallback!
+ */
 export async function queryV1Variants(cardId: string) {
   const res = await dbQuery<Record<string, unknown>>(
     `
     SELECT v.variant_canonical_id, v.base_canonical_id, v.variant_label, v.variant_name,
            v.finish, v.print_edition, v.image_path, v.updated_at::text AS updated_at,
-           m_latest.price_hkd, m_latest.raw_price, m_latest.currency_source, m_latest.condition_type
+           r_latest.price_hkd, r_latest.raw_price, r_latest.currency_source,
+           r_latest.condition_type, r_latest.price_date, r_latest.freshness_status
     FROM catalog.card_variants v
     LEFT JOIN LATERAL (
       SELECT
-        ROUND(m.amount * CASE UPPER(m.currency)
+        ROUND(r.median_price * CASE UPPER(r.currency)
           WHEN 'HKD' THEN 1 WHEN 'JPY' THEN 0.052 WHEN 'TWD' THEN 0.24 WHEN 'CNY' THEN 1.08 ELSE 7.8 END, 2) AS price_hkd,
-        m.amount AS raw_price,
-        UPPER(m.currency) AS currency_source,
-        m.condition_type
-      FROM catalog.market_snapshots m
-      WHERE m.variant_canonical_id = v.variant_canonical_id AND m.amount > 0
-      ORDER BY m.as_of_date DESC NULLS LAST
+        r.median_price AS raw_price,
+        UPPER(r.currency) AS currency_source,
+        r.condition_type,
+        r.price_date::text AS price_date,
+        CASE WHEN r.price_date >= (CURRENT_DATE - INTERVAL '30 days')::date THEN 'fresh' ELSE 'stale' END AS freshness_status
+      FROM price_engine.daily_price_rollups r
+      WHERE r.canonical_id = v.base_canonical_id
+        AND r.variant_id = v.variant_canonical_id
+        AND r.median_price > 0
+        AND (
+          r.source_type IN ('artfct_platform', 'external_live', 'external_chart')
+          OR (r.source_type = 'partner_store_index' AND COALESCE(r.contributing_stores_count, 0) >= 2)
+        )
+      ORDER BY
+        CASE WHEN r.price_date >= (CURRENT_DATE - INTERVAL '30 days')::date THEN 0 ELSE 1 END ASC,
+        r.price_date DESC,
+        r.sales_volume DESC
       LIMIT 1
-    ) m_latest ON TRUE
+    ) r_latest ON TRUE
     WHERE v.base_canonical_id = $1
     ORDER BY v.variant_canonical_id ASC
     `,
@@ -683,6 +777,7 @@ export async function queryV1Variants(cardId: string) {
       const variantLabel = (r.variant_label as string | null) ?? "";
       const variantName = (r.variant_name as string | null) ?? null;
       const displayLabel = variantName || variantLabel || (r.finish as string | null) || String(r.variant_canonical_id);
+      const isFresh = r.freshness_status === "fresh";
       return {
         variantId: String(r.variant_canonical_id),
         baseCardId: String(r.base_canonical_id),
@@ -693,8 +788,11 @@ export async function queryV1Variants(cardId: string) {
         printEdition: (r.print_edition as string | null) ?? null,
         imagePath: imgPath,
         imageUrl: buildV1ImageProxyUrl(imgPath),
-        priceHKD: r.price_hkd != null ? Number(r.price_hkd) : null,
-        rawPrice: r.raw_price != null ? Number(r.raw_price) : null,
+        priceHKD: isFresh && r.price_hkd != null ? Number(r.price_hkd) : null,
+        stalePriceHKD: !isFresh && r.price_hkd != null ? Number(r.price_hkd) : null,
+        freshnessStatus: (r.freshness_status as "fresh" | "stale" | null) ?? null,
+        asOfDate: (r.price_date as string | null) ?? null,
+        rawPrice: isFresh && r.raw_price != null ? Number(r.raw_price) : null,
         currencySource: (r.currency_source as string | null) ?? null,
         conditionType: (r.condition_type as string | null) ?? null,
         updatedAt: (r.updated_at as string | null) ?? null,
@@ -713,7 +811,8 @@ function formatOriginalAmount(amount: number | null, currency: string | null): s
   return `${cur} ${amount.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
 }
 
-export async function queryV1DevMarket(cardId: string) {
+export async function queryV1DevMarket(cardId: string, variantId?: string) {
+  const cleanVariant = (variantId ?? "").trim();
   const [summaryRes, chartRes, salesRes, partnerRes, popRes, stdRes, tiersRes, variantsRes] = await Promise.all([
     dbQuery<Record<string, unknown>>(
       `SELECT * FROM price_engine.card_price_summary WHERE canonical_id = $1`,
@@ -730,11 +829,13 @@ export async function queryV1DevMarket(cardId: string) {
       SELECT condition_type, grading_company, grade, price_date::text AS price_date,
              ROUND(COALESCE(price_usd * 7.8, price_jpy * 0.052), 2) AS price_hkd
       FROM price_engine.owned_external_chart_history
-      WHERE canonical_id = $1 AND (price_usd > 0 OR price_jpy > 0)
+      WHERE canonical_id = $1
+        AND COALESCE(variant_id, '') = $2
+        AND (price_usd > 0 OR price_jpy > 0)
       ORDER BY price_date ASC
       LIMIT 2500
       `,
-      [cardId],
+      [cardId, cleanVariant],
     ),
     dbQuery<Record<string, unknown>>(
       `
@@ -742,13 +843,14 @@ export async function queryV1DevMarket(cardId: string) {
              ROUND(price_usd * 7.8, 2) AS price_hkd, condition_type, raw_condition,
              grading_company, grade, region_code, is_outlier
       FROM price_engine.owned_external_sales
-      WHERE canonical_id = $1 AND is_outlier = FALSE
+      WHERE canonical_id = $1
+        AND COALESCE(variant_id, '') = $2
+        AND is_outlier = FALSE
       ORDER BY sold_at DESC
       LIMIT 40
       `,
-      [cardId],
+      [cardId, cleanVariant],
     ),
-    // Enforces min_contributing_stores >= 2 anonymity threshold!
     dbQuery<{ median_hkd: string | null; sales_vol: string; store_cnt: string; latest_at: string | null }>(
       `
       SELECT
@@ -757,9 +859,12 @@ export async function queryV1DevMarket(cardId: string) {
         COUNT(DISTINCT partner_store_id) AS store_cnt,
         MAX(sold_at)::text AS latest_at
       FROM price_engine.partner_store_sales
-      WHERE canonical_id = $1 AND is_outlier = FALSE AND region_code = 'HK'
+      WHERE canonical_id = $1
+        AND COALESCE(variant_id, '') = $2
+        AND is_outlier = FALSE
+        AND region_code = 'HK'
       `,
-      [cardId],
+      [cardId, cleanVariant],
     ),
     dbQuery<Record<string, unknown>>(
       `
@@ -782,25 +887,44 @@ export async function queryV1DevMarket(cardId: string) {
       ORDER BY grading_company, numeric_rank DESC
       `,
     ),
+    // Verified rollups ONLY — ZERO polluted `catalog.market_snapshots` fallback!
     dbQuery<Record<string, unknown>>(
       `
-      SELECT condition_type, grader, grade, price_type, amount, UPPER(currency) AS currency,
-             market_region, as_of_date::text AS as_of_date,
-             ROUND(amount * CASE UPPER(currency)
+      SELECT DISTINCT ON (UPPER(r.condition_type), UPPER(COALESCE(r.grading_company, '')), UPPER(COALESCE(r.grade, '')))
+             r.condition_type,
+             r.grading_company AS grader,
+             r.grade,
+             r.source_type AS price_type,
+             r.median_price AS amount,
+             UPPER(r.currency) AS currency,
+             r.region_code AS market_region,
+             r.price_date::text AS as_of_date,
+             CASE WHEN r.price_date >= (CURRENT_DATE - INTERVAL '30 days')::date THEN 'fresh' ELSE 'stale' END AS freshness_status,
+             ROUND(r.median_price * CASE UPPER(r.currency)
                WHEN 'HKD' THEN 1 WHEN 'JPY' THEN 0.052 WHEN 'TWD' THEN 0.24 WHEN 'CNY' THEN 1.08 ELSE 7.8 END, 2) AS price_hkd
-      FROM catalog.market_snapshots
-      WHERE canonical_id = $1 AND amount > 0
-      ORDER BY as_of_date DESC NULLS LAST
+      FROM price_engine.daily_price_rollups r
+      WHERE r.canonical_id = $1
+        AND COALESCE(r.variant_id, '') = $2
+        AND r.median_price > 0
+        AND (
+          r.source_type IN ('artfct_platform', 'external_live', 'external_chart')
+          OR (r.source_type = 'partner_store_index' AND COALESCE(r.contributing_stores_count, 0) >= 2)
+        )
+      ORDER BY
+        UPPER(r.condition_type),
+        UPPER(COALESCE(r.grading_company, '')),
+        UPPER(COALESCE(r.grade, '')),
+        r.price_date DESC,
+        r.sales_volume DESC
       LIMIT 60
       `,
-      [cardId],
+      [cardId, cleanVariant],
     ),
     queryV1Variants(cardId),
   ]);
 
-  const sum = summaryRes.rows[0] ?? null;
+  const sum = !cleanVariant ? (summaryRes.rows[0] ?? null) : null;
 
-  // Group chart points by condition key (`RAW`, `PSA 10`, etc.)
   const seriesByCond: Record<string, ChartSeriesPoint[]> = {};
   for (const pt of chartRes.rows) {
     const condKey =
@@ -858,7 +982,6 @@ export async function queryV1DevMarket(cardId: string) {
     conditionsMap[condKey] = entry;
   }
 
-  // Default series for price_series / price_series_by_range
   const primaryKey = realSeriesByCondition["RAW"]
     ? "RAW"
     : realSeriesByCondition["PSA 10"]
@@ -866,7 +989,6 @@ export async function queryV1DevMarket(cardId: string) {
       : Object.keys(realSeriesByCondition)[0];
   const primaryWindows = primaryKey ? realSeriesByCondition[primaryKey] : null;
 
-  // Build realReference from summary + catalog.market_snapshots tiers + variants
   const tiers = tiersRes.rows.map((t) => ({
     conditionType: String(t.condition_type ?? "RAW"),
     grader: (t.grader as string | null) ?? null,
@@ -877,17 +999,35 @@ export async function queryV1DevMarket(cardId: string) {
     currency: String(t.currency ?? "USD"),
     marketRegion: (t.market_region as string | null) ?? null,
     asOfDate: (t.as_of_date as string | null) ?? null,
+    freshnessStatus: (t.freshness_status as "fresh" | "stale") ?? "fresh",
   }));
-  const allTierPrices = tiers.map((t) => t.priceHKD).filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
-  const rawHkd = sum?.raw_nm_hkd != null ? Number(sum.raw_nm_hkd) : null;
-  const psa10Hkd = sum?.psa10_hkd != null ? Number(sum.psa10_hkd) : null;
-  const psa9Hkd = sum?.psa9_hkd != null ? Number(sum.psa9_hkd) : null;
+  const freshTiers = tiers.filter((t) => t.freshnessStatus === "fresh");
+  const allFreshTierPrices = freshTiers
+    .map((t) => t.priceHKD)
+    .filter((n) => Number.isFinite(n) && n > 0)
+    .sort((a, b) => a - b);
+
+  const rawHkd =
+    sum?.raw_nm_hkd != null
+      ? Number(sum.raw_nm_hkd)
+      : (freshTiers.find((t) => t.conditionType.toUpperCase() === "RAW")?.priceHKD ?? null);
+  const psa10Hkd =
+    sum?.psa10_hkd != null
+      ? Number(sum.psa10_hkd)
+      : (freshTiers.find((t) => t.grader?.toUpperCase() === "PSA" && t.grade === "10")?.priceHKD ?? null);
+  const psa9Hkd =
+    sum?.psa9_hkd != null
+      ? Number(sum.psa9_hkd)
+      : (freshTiers.find((t) => t.grader?.toUpperCase() === "PSA" && t.grade === "9")?.priceHKD ?? null);
+  const freshnessStatus: "fresh" | "stale" | null =
+    (sum?.freshness_status as "fresh" | "stale" | null) ??
+    (freshTiers.length > 0 ? "fresh" : tiers.length > 0 ? "stale" : null);
+
   const refMedian =
     rawHkd ??
     (sum?.reference_price_hkd != null ? Number(sum.reference_price_hkd) : null) ??
-    (allTierPrices.length > 0 ? allTierPrices[Math.floor(allTierPrices.length / 2)] : null);
+    (allFreshTierPrices.length > 0 ? allFreshTierPrices[Math.floor(allFreshTierPrices.length / 2)] : null);
 
-  // Partner HK anonymity guard: strictly >= 2 distinct partner stores
   const pRow = partnerRes.rows[0];
   const contributingStoresCount = Number(pRow?.store_cnt ?? 0);
   const partnerHkSummary =
@@ -907,7 +1047,6 @@ export async function queryV1DevMarket(cardId: string) {
           asOfDate: null,
         };
 
-  // Build standard summary map per agency
   const stdByAgency = new Map<
     string,
     {
@@ -952,7 +1091,6 @@ export async function queryV1DevMarket(cardId: string) {
     });
   }
 
-  // 7-agency POP normalized matrix (anti-zero strictly preserved, dual camelCase + snake_case!)
   const popByAgencyMap = new Map(popRes.rows.map((r) => [String(r.grading_company).toUpperCase(), r]));
   const popByAgency = SEVEN_GRADING_AGENCIES.map((agency) => {
     const row = popByAgencyMap.get(agency);
@@ -967,7 +1105,6 @@ export async function queryV1DevMarket(cardId: string) {
         status === "official_unreleased" ? "官方未公開 POP 查詢" : "待同步官方存量數據";
       const shortNote = status === "official_unreleased" ? "未公開" : "待同步";
       return {
-        // Admin console camelCase fields
         agency,
         popAvailabilityStatus: status,
         totalGraded: null,
@@ -978,7 +1115,6 @@ export async function queryV1DevMarket(cardId: string) {
         pop8AndBelow: null,
         gemRatePct: null,
         snapshotDate: (row?.snapshot_date as string | null) ?? null,
-        // App v2 NormalizedAgencyPopEntry snake_case fields
         grading_company: agency,
         pop_availability_status: status,
         total_graded: null,
@@ -1096,6 +1232,8 @@ export async function queryV1DevMarket(cardId: string) {
     variantLabel: v.variantLabel,
     displayLabel: v.displayLabel,
     priceHKD: v.priceHKD,
+    stalePriceHKD: v.stalePriceHKD,
+    freshnessStatus: v.freshnessStatus,
     currencySource: v.currencySource,
     rawPrice: v.rawPrice,
   }));
@@ -1103,12 +1241,24 @@ export async function queryV1DevMarket(cardId: string) {
   return {
     dbAvailable: true,
     cardId,
+    variantId: cleanVariant || null,
     is_dev_mock: false,
-    data_source_mode: (sum?.data_source_mode as string) ?? (tiers.length > 0 ? "hybrid" : "unavailable"),
+    data_source_mode: (sum?.data_source_mode as string) ?? (freshTiers.length > 0 ? "real_owned" : "unavailable"),
     provenance_label: (sum?.provenance_label as string | null) ?? null,
+    freshness_status: freshnessStatus,
+    as_of_date: sum?.as_of_date ? String(sum.as_of_date).slice(0, 10) : (freshTiers[0]?.asOfDate ?? tiers[0]?.asOfDate ?? null),
     raw_hkd: rawHkd,
     psa10_hkd: psa10Hkd,
     psa9_hkd: psa9Hkd,
+    stale_prices:
+      freshnessStatus === "stale"
+        ? {
+            raw_hkd: sum?.stale_raw_nm_hkd != null ? Number(sum.stale_raw_nm_hkd) : null,
+            psa10_hkd: sum?.stale_psa10_hkd != null ? Number(sum.stale_psa10_hkd) : null,
+            psa9_hkd: sum?.stale_psa9_hkd != null ? Number(sum.stale_psa9_hkd) : null,
+            as_of_date: sum?.stale_as_of_date ? String(sum.stale_as_of_date).slice(0, 10) : (tiers[0]?.asOfDate ?? null),
+          }
+        : null,
     price_series: primaryWindows ? primaryWindows.ALL : [],
     price_series_by_range: primaryWindows
       ? {
@@ -1125,11 +1275,12 @@ export async function queryV1DevMarket(cardId: string) {
     partner_hk_summary: partnerHkSummary,
     pop_by_agency: popByAgency,
     realReference: {
-      available: refMedian !== null || tiers.length > 0 || conditions.length > 0,
+      available: refMedian !== null || freshTiers.length > 0,
+      freshnessStatus,
       rawHKD: rawHkd,
-      minHKD: allTierPrices[0] ?? (conditions[0]?.minHKD ?? null),
+      minHKD: allFreshTierPrices[0] ?? null,
       medianHKD: refMedian,
-      maxHKD: allTierPrices[allTierPrices.length - 1] ?? (conditions[0]?.maxHKD ?? null),
+      maxHKD: allFreshTierPrices[allFreshTierPrices.length - 1] ?? null,
       snapshotCount: tiers.length + chartRes.rows.length,
       tiers,
       variantLadder,
@@ -1162,11 +1313,14 @@ interface RelatedCardDbRow {
   illustrator: string | null;
   image_path: string | null;
   set_name_primary: string | null;
+  set_name_tc: string | null;
   release_year: number | null;
   raw_nm_hkd: string | null;
   primary_graded_hkd: string | null;
   primary_graded_label: string | null;
   reference_price_hkd: string | null;
+  freshness_status: string | null;
+  as_of_date: string | null;
   data_source_mode: string | null;
   provenance_label: string | null;
 }
@@ -1180,12 +1334,12 @@ function mapRelatedDbRowToV1Card(r: RelatedCardDbRow, uiLang: UiLocale): V1CardI
     nameJp: r.name_jp ?? null,
   };
   const setCode = String(r.set_code ?? "");
-  const setName = r.set_name_primary ?? setCode;
+  const setName = cleanTcSetTitle(r.set_name_tc) ?? r.set_name_primary ?? setCode;
   const cardNumber = String(r.card_number ?? "");
   const langCode = String(r.language);
   const rawPriceHKD = r.raw_nm_hkd != null ? Number(r.raw_nm_hkd) : null;
   const gradedPriceHKD = r.primary_graded_hkd != null ? Number(r.primary_graded_hkd) : null;
-  const gradedLabel = r.primary_graded_label ?? "PSA 10";
+  const gradedLabel = r.primary_graded_label ?? (gradedPriceHKD != null ? "PSA 10" : null);
   return {
     cardId: cid,
     canonicalId: cid,
@@ -1218,6 +1372,8 @@ function mapRelatedDbRowToV1Card(r: RelatedCardDbRow, uiLang: UiLocale): V1CardI
     gradedLabel,
     referencePriceHKD: r.reference_price_hkd != null ? Number(r.reference_price_hkd) : null,
     referenceCondition: rawPriceHKD != null ? "RAW" : gradedPriceHKD != null ? gradedLabel : null,
+    freshnessStatus: (r.freshness_status as "fresh" | "stale" | null) ?? null,
+    asOfDate: r.as_of_date ?? null,
     dataSourceMode: r.data_source_mode ?? null,
     provenanceLabel: r.provenance_label ?? null,
     catalogOrigin: "OFFICIAL_CATALOG",
@@ -1229,9 +1385,10 @@ const RELATED_CARD_SELECT_SQL = `
   SELECT c.canonical_id, c.set_id, c.set_code, c.game_code, c.language,
          c.card_number, c.sort_number, c.name_en, c.name_jp, c.name_tc, c.name_sc,
          c.rarity, c.card_type, c.illustrator, c.image_path,
-         s.set_name_primary, s.release_year,
+         s.set_name_primary, s.set_name_tc, s.release_year,
          p.raw_nm_hkd, p.primary_graded_hkd, p.primary_graded_label,
-         p.reference_price_hkd, p.data_source_mode, p.provenance_label
+         p.reference_price_hkd, p.freshness_status, p.as_of_date::text AS as_of_date,
+         p.data_source_mode, p.provenance_label
   FROM catalog.cards c
   LEFT JOIN catalog.sets s ON s.set_id = c.set_id
   LEFT JOIN price_engine.card_price_summary p ON p.canonical_id = c.canonical_id
@@ -1273,7 +1430,6 @@ export async function queryV1Related(params: {
 
   let anchorRow: AnchorRow | null = null;
 
-  // 1. Exact canonical_id lookup
   if (cardIdHint) {
     const cur = await dbQuery<AnchorRow>(
       `
@@ -1289,7 +1445,6 @@ export async function queryV1Related(params: {
     anchorRow = cur.rows[0] ?? null;
   }
 
-  // 2. Multi-step fallback anchor lookup when cardId is empty or unmapped
   if (!anchorRow && (cardNameHint || setIdHint || setCodeHint || setNameHint)) {
     const bareNum = cardNumberHint
       ? cardNumberHint.split("/")[0]?.replace(/^0+(?=\w)/, "") || cardNumberHint
@@ -1385,7 +1540,6 @@ export async function queryV1Related(params: {
     ? `${anchorRow.set_code} · ${anchorRow.set_name_primary ?? anchorRow.set_code}`
     : null;
 
-  // Resolve setId from setCode or setName if anchorRow was not found
   if (!setId && (setCodeHint || setNameHint)) {
     const setRes = await dbQuery<{ set_id: string; set_code: string; set_name_primary: string | null }>(
       `
@@ -1406,7 +1560,6 @@ export async function queryV1Related(params: {
     }
   }
 
-  // 3. Extract core character name(s) from cardName (plus cross-language species alias expansion if available)
   const rawNameCandidates = [
     anchorRow?.name_en,
     anchorRow?.name_tc,
@@ -1450,7 +1603,6 @@ export async function queryV1Related(params: {
 
   const charTermList = Array.from(matchTerms);
 
-  // 4. Query same-character & same-set candidates in parallel
   const [charRowsRes, setRowsRes] = await Promise.all([
     charTermList.length > 0
       ? (() => {
@@ -1514,7 +1666,6 @@ export async function queryV1Related(params: {
       : Promise.resolve({ rows: [] as RelatedCardDbRow[] }),
   ]);
 
-  // Apply strict character word-boundary verification on cardName fields
   const validCharRows = charRowsRes.rows.filter((row) => {
     const names = [row.name_en, row.name_tc, row.name_jp, row.name_sc].filter(
       (n): n is string => Boolean(n && n.trim()),
@@ -1616,5 +1767,360 @@ export async function queryV1GradingEv(params: {
     raw_nm_hkd: rawNm,
     evaluation: byAgency[selected],
     by_agency: byAgency,
+  };
+}
+
+/**
+ * Factory-Sealed Box & Special Gift Box Domain Query (`GET /api/v1/sealed`)
+ * Supports JAN/UPC barcode exact match, brand/lang/category filtering, fuzzy alias search,
+ * FX-converted HKD prices with 30-day freshness metadata, and linked promo card box contents.
+ */
+export async function queryV1Sealed(params: {
+  sealedId?: string;
+  barcode?: string;
+  brand?: string;
+  lang?: string;
+  category?: string;
+  setId?: string;
+  setCode?: string;
+  q?: string;
+  uiLang?: UiLocale;
+  includeContents?: boolean;
+  includeAdminMeta?: boolean;
+  limit?: number;
+  offset?: number;
+}) {
+  const uiLang: UiLocale = params.uiLang ?? "zh-HK";
+  const where: string[] = [];
+  const values: unknown[] = [];
+
+  if (params.sealedId?.trim()) {
+    values.push(params.sealedId.trim());
+    where.push(`sp.sealed_canonical_id = $${values.length}`);
+  }
+  if (params.barcode?.trim()) {
+    const cleanBarcode = params.barcode.trim().replace(/[^0-9A-Za-z]/g, "");
+    if (cleanBarcode) {
+      values.push(cleanBarcode);
+      where.push(
+        `EXISTS (SELECT 1 FROM catalog.sealed_barcodes sb WHERE sb.sealed_canonical_id = sp.sealed_canonical_id AND sb.barcode = $${values.length})`,
+      );
+    }
+  }
+  const normBrand = normalizeGameCodeInput(params.brand);
+  if (normBrand) {
+    values.push(normBrand);
+    where.push(`sp.game_code = $${values.length}`);
+  }
+  const normLang = normalizeLangCodeInput(params.lang);
+  if (normLang) {
+    values.push(normLang);
+    where.push(`sp.language = $${values.length}`);
+  }
+  if (params.category?.trim()) {
+    values.push(params.category.trim().toUpperCase());
+    where.push(`sp.product_category = $${values.length}`);
+  }
+  if (params.setId?.trim()) {
+    values.push(params.setId.trim());
+    where.push(`(sp.set_id = $${values.length} OR LOWER(sp.set_code) = LOWER($${values.length}))`);
+  } else if (params.setCode?.trim()) {
+    values.push(params.setCode.trim());
+    where.push(`LOWER(sp.set_code) = LOWER($${values.length})`);
+  }
+  if (params.q?.trim()) {
+    const rawQ = params.q.trim();
+    const normQ = rawQ.toLowerCase().replace(/\s+/g, "");
+    const coreQ = rawQ
+      .replace(
+        /(?:強化拡張パック|拡張パック|ハイクラスパック|コンセプトパック|ブースターパック|エクストラブースター|プレミアムブースター|ポケモンカードゲーム|スカーレット[&＆]バイオレット|ソード[&＆]シールド|サン[&＆]ムーン|強化擴充包|强化扩充包|高級擴充包|高级扩充包|擴充包|扩充包|補充包|补充包|寶可夢集換式卡牌遊戲|宝可梦集换式卡牌游戏|原封卡盒|原封盒|原封|卡盒|盒裝|盒装)/gi,
+        " ",
+      )
+      .replace(
+        /\b(?:pok[eé]mon\s+tcg|one\s+piece\s+card\s+game|booster\s+display\s+box|booster\s+box|display\s+box|factory\s+sealed|sealed\s+box|shrink\s+wrapped|box)\b/gi,
+        " ",
+      )
+      .replace(/[「」『』【】\[\]()（）·・/\\]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const coreNorm = coreQ.toLowerCase().replace(/\s+/g, "");
+
+    values.push(`%${rawQ}%`);
+    const pLike = `$${values.length}`;
+    values.push(normQ);
+    const pNorm = `$${values.length}`;
+
+    const qClauses: string[] = [
+      `sp.sealed_canonical_id ILIKE ${pLike}`,
+      `sp.set_code ILIKE ${pLike}`,
+      `sp.name_tc ILIKE ${pLike}`,
+      `sp.name_sc ILIKE ${pLike}`,
+      `sp.name_en ILIKE ${pLike}`,
+      `COALESCE(sp.name_jp, '') ILIKE ${pLike}`,
+      `(LENGTH(COALESCE(sp.name_jp, '')) >= 4 AND ${pNorm} LIKE '%' || LOWER(REGEXP_REPLACE(sp.name_jp, '\\s+', '', 'g')) || '%')`,
+      `EXISTS (
+        SELECT 1 FROM catalog.sealed_product_aliases sa
+        WHERE sa.sealed_canonical_id = sp.sealed_canonical_id
+          AND (
+            sa.alias_text ILIKE ${pLike}
+            OR sa.alias_norm LIKE '%' || ${pNorm} || '%'
+            OR (LENGTH(sa.alias_norm) >= 4 AND ${pNorm} LIKE '%' || sa.alias_norm || '%')
+          )
+      )`,
+      `EXISTS (
+        SELECT 1 FROM catalog.sealed_barcodes sb2
+        WHERE sb2.sealed_canonical_id = sp.sealed_canonical_id
+          AND sb2.barcode ILIKE ${pLike}
+      )`,
+    ];
+
+    if (coreQ.length >= 2 && coreNorm !== normQ) {
+      values.push(`%${coreQ}%`);
+      const pCoreLike = `$${values.length}`;
+      values.push(coreNorm);
+      const pCoreNorm = `$${values.length}`;
+      qClauses.push(
+        `sp.set_code ILIKE ${pCoreLike}`,
+        `sp.name_tc ILIKE ${pCoreLike}`,
+        `sp.name_sc ILIKE ${pCoreLike}`,
+        `sp.name_en ILIKE ${pCoreLike}`,
+        `COALESCE(sp.name_jp, '') ILIKE ${pCoreLike}`,
+        `EXISTS (
+          SELECT 1 FROM catalog.sealed_product_aliases sa2
+          WHERE sa2.sealed_canonical_id = sp.sealed_canonical_id
+            AND (sa2.alias_text ILIKE ${pCoreLike} OR sa2.alias_norm LIKE '%' || ${pCoreNorm} || '%')
+        )`,
+      );
+    }
+
+    const coreTokens = coreQ
+      .split(/\s+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2)
+      .slice(0, 4);
+    if (coreTokens.length >= 2) {
+      const tokenAnds: string[] = [];
+      for (const tok of coreTokens) {
+        values.push(`%${tok}%`);
+        const pTok = `$${values.length}`;
+        tokenAnds.push(
+          `CONCAT_WS(' ', sp.set_code, sp.name_tc, sp.name_sc, sp.name_en, COALESCE(sp.name_jp, '')) ILIKE ${pTok}`,
+        );
+      }
+      qClauses.push(`(${tokenAnds.join(" AND ")})`);
+    }
+
+    where.push(`(${qClauses.join(" OR ")})`);
+  }
+
+  const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+  const limit = Math.min(Math.max(params.limit ?? 120, 1), 300);
+  const offset = Math.max(params.offset ?? 0, 0);
+
+  const [countRes, rowsRes, catCountsRes] = await Promise.all([
+    dbQuery<{ cnt: string }>(`SELECT COUNT(*) AS cnt FROM catalog.sealed_products sp ${whereSql}`, values),
+    dbQuery<Record<string, unknown>>(
+      `
+      SELECT sp.sealed_canonical_id, sp.game_code, sp.language, sp.product_category,
+             sp.set_id, sp.set_code, sp.series_era, sp.name_jp, sp.name_en, sp.name_sc, sp.name_tc,
+             sp.release_date::text AS release_date, sp.release_year,
+             sp.msrp_currency, sp.msrp_amount, sp.packs_count, sp.promo_cards_count,
+             sp.shrink_wrap_standard, sp.image_path, sp.catalog_origin,
+             mp.market_price_hkd, mp.low_30d_hkd, mp.high_30d_hkd,
+             mp.price_date, mp.source_track, mp.freshness_status
+      FROM catalog.sealed_products sp
+      LEFT JOIN LATERAL (
+        SELECT
+          ROUND(p.market_price_usd * 7.8, 0) AS market_price_hkd,
+          CASE WHEN p.low_30d_usd IS NOT NULL THEN ROUND(p.low_30d_usd * 7.8, 0) ELSE NULL END AS low_30d_hkd,
+          CASE WHEN p.high_30d_usd IS NOT NULL THEN ROUND(p.high_30d_usd * 7.8, 0) ELSE NULL END AS high_30d_hkd,
+          p.price_date::text AS price_date,
+          p.source_track,
+          CASE
+            WHEN p.source_track = 'verified_market_snapshot'
+                 AND p.price_date >= (CURRENT_DATE - INTERVAL '30 days')::date
+            THEN 'fresh'
+            ELSE 'stale'
+          END AS freshness_status
+        FROM price_engine.sealed_market_prices p
+        WHERE p.sealed_canonical_id = sp.sealed_canonical_id
+        ORDER BY
+          CASE WHEN p.source_track = 'verified_market_snapshot' THEN 0 ELSE 1 END ASC,
+          p.price_date DESC
+        LIMIT 1
+      ) mp ON TRUE
+      ${whereSql}
+      ORDER BY
+        CASE WHEN sp.image_path IS NOT NULL AND sp.image_path <> '' THEN 0 ELSE 1 END ASC,
+        CASE WHEN mp.source_track = 'verified_market_snapshot' THEN mp.market_price_hkd ELSE NULL END DESC NULLS LAST,
+        sp.release_date DESC NULLS LAST,
+        sp.release_year DESC,
+        sp.sealed_canonical_id ASC
+      LIMIT $${values.length + 1} OFFSET $${values.length + 2}
+      `,
+      [...values, limit, offset],
+    ),
+    dbQuery<{ product_category: string; cnt: string }>(
+      `
+      SELECT sp.product_category, COUNT(*)::text AS cnt
+      FROM catalog.sealed_products sp
+      ${whereSql}
+      GROUP BY sp.product_category
+      ORDER BY COUNT(*) DESC
+      `,
+      values,
+    ),
+  ]);
+
+  const sealedIds = rowsRes.rows.map((r) => String(r.sealed_canonical_id));
+  const barcodesByBox = new Map<string, string[]>();
+  const contentsByBox = new Map<string, V1SealedBoxContentItem[]>();
+  const locksByBox = new Map<string, string[]>();
+
+  if (sealedIds.length > 0) {
+    const [bcRes, ctRes, lockRes] = await Promise.all([
+      dbQuery<{ sealed_canonical_id: string; barcode: string }>(
+        `SELECT sealed_canonical_id, barcode FROM catalog.sealed_barcodes WHERE sealed_canonical_id = ANY($1::text[]) ORDER BY barcode ASC`,
+        [sealedIds],
+      ),
+      params.includeContents !== false
+        ? dbQuery<Record<string, unknown>>(
+            `
+            SELECT sc.content_id, sc.sealed_canonical_id, sc.slot_type, sc.card_canonical_id,
+                   sc.card_number_hint, sc.item_label_tc, sc.item_label_sc, sc.item_label_en,
+                   sc.item_label_jp, sc.quantity, c.image_path AS card_image_path
+            FROM catalog.sealed_box_contents sc
+            LEFT JOIN catalog.cards c ON c.canonical_id = sc.card_canonical_id
+            WHERE sc.sealed_canonical_id = ANY($1::text[])
+            ORDER BY
+              CASE sc.slot_type
+                WHEN 'PROMO_CARD' THEN 0
+                WHEN 'DECK' THEN 1
+                WHEN 'BOOSTER_PACK' THEN 2
+                ELSE 3
+              END ASC,
+              sc.content_id ASC
+            `,
+            [sealedIds],
+          )
+        : Promise.resolve({ rows: [] as Array<Record<string, unknown>> }),
+      params.includeAdminMeta
+        ? dbQuery<{ record_pk: string; field_name: string }>(
+            `SELECT record_pk, field_name FROM admin_ops.manual_overrides WHERE schema_name = 'catalog' AND table_name = 'sealed_products' AND record_pk = ANY($1::text[])`,
+            [sealedIds],
+          )
+        : Promise.resolve({ rows: [] as Array<{ record_pk: string; field_name: string }> }),
+    ]);
+
+    for (const row of lockRes.rows) {
+      const arr = locksByBox.get(row.record_pk) ?? [];
+      arr.push(row.field_name);
+      locksByBox.set(row.record_pk, arr);
+    }
+
+    for (const b of bcRes.rows) {
+      const list = barcodesByBox.get(b.sealed_canonical_id) ?? [];
+      list.push(b.barcode);
+      barcodesByBox.set(b.sealed_canonical_id, list);
+    }
+
+    for (const c of ctRes.rows) {
+      const boxId = String(c.sealed_canonical_id);
+      const labelTc = String(c.item_label_tc ?? "");
+      const labelSc = String(c.item_label_sc ?? labelTc);
+      const labelEn = String(c.item_label_en ?? labelTc);
+      const labelJp = (c.item_label_jp as string | null) ?? null;
+      const localizedLabel =
+        uiLang === "en"
+          ? labelEn
+          : uiLang === "zh-CN"
+            ? labelSc
+            : uiLang === "ja"
+              ? (labelJp ?? labelEn)
+              : labelTc;
+      const list = contentsByBox.get(boxId) ?? [];
+      list.push({
+        contentId: String(c.content_id),
+        slotType: String(c.slot_type) as V1SealedBoxContentItem["slotType"],
+        cardCanonicalId: (c.card_canonical_id as string | null) ?? null,
+        cardNumberHint: (c.card_number_hint as string | null) ?? null,
+        label: localizedLabel,
+        labelTc,
+        labelSc,
+        labelEn,
+        labelJp,
+        quantity: Number(c.quantity ?? 1),
+        cardImageUrl: buildV1ImageProxyUrl((c.card_image_path as string | null) ?? null),
+      });
+      contentsByBox.set(boxId, list);
+    }
+  }
+
+  const products: V1SealedProductItem[] = rowsRes.rows.map((r) => {
+    const sid = String(r.sealed_canonical_id);
+    const gameCode = String(r.game_code);
+    const langCode = String(r.language);
+    const nameTc = String(r.name_tc ?? "");
+    const nameSc = String(r.name_sc ?? nameTc);
+    const nameEn = String(r.name_en ?? nameTc);
+    const nameJp = (r.name_jp as string | null) ?? null;
+    const displayName = pickLocalizedCardName(
+      { nameTc, nameSc, nameEn, nameJp },
+      langCode === "EN" && uiLang === "en" ? "en" : uiLang,
+    );
+    const imgPath = (r.image_path as string | null) ?? null;
+    const track = (r.source_track as "verified_market_snapshot" | "msrp_reference" | null) ?? null;
+    const isVerifiedMarket = track === "verified_market_snapshot";
+    return {
+      sealedId: sid,
+      sealedCanonicalId: sid,
+      gameCode,
+      brand: gameCodeToBrandLabel(gameCode),
+      language: langCode,
+      langCode,
+      languageLabel: langCodeToDisplayLabel(langCode),
+      productCategory: String(r.product_category) as V1SealedProductItem["productCategory"],
+      setId: (r.set_id as string | null) ?? null,
+      setCode: String(r.set_code),
+      seriesEra: String(r.series_era),
+      name: displayName,
+      nameTc,
+      nameSc,
+      nameEn,
+      nameJp,
+      releaseDate: (r.release_date as string | null) ?? null,
+      releaseYear: Number(r.release_year),
+      msrpCurrency: (r.msrp_currency as string | null) ?? null,
+      msrpAmount: r.msrp_amount != null ? Number(r.msrp_amount) : null,
+      packsCount: r.packs_count != null ? Number(r.packs_count) : null,
+      promoCardsCount: Number(r.promo_cards_count ?? 0),
+      shrinkWrapStandard: String(r.shrink_wrap_standard ?? "FACTORY_SHRINK"),
+      imagePath: imgPath,
+      imageUrl: buildV1ImageProxyUrl(imgPath),
+      marketPriceHKD: isVerifiedMarket && r.market_price_hkd != null ? Number(r.market_price_hkd) : null,
+      low30dHKD: isVerifiedMarket && r.low_30d_hkd != null ? Number(r.low_30d_hkd) : null,
+      high30dHKD: isVerifiedMarket && r.high_30d_hkd != null ? Number(r.high_30d_hkd) : null,
+      priceDate: (r.price_date as string | null) ?? null,
+      priceTrack: track,
+      freshnessStatus: (r.freshness_status as "fresh" | "stale" | null) ?? null,
+      barcodes: barcodesByBox.get(sid) ?? [],
+      contents: contentsByBox.get(sid) ?? [],
+      catalogOrigin: String(r.catalog_origin ?? "OFFICIAL_SEALED_CATALOG"),
+      source: "postgresql",
+      ...(params.includeAdminMeta ? { lockedFields: locksByBox.get(sid) ?? [] } : {}),
+    };
+  });
+
+  const categories = catCountsRes.rows.map((r) => ({
+    category: r.product_category,
+    count: Number(r.cnt),
+  }));
+
+  return {
+    dbAvailable: true,
+    source: "postgresql",
+    totalCount: Number(countRes.rows[0]?.cnt ?? 0),
+    categories,
+    products,
   };
 }

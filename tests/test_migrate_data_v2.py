@@ -16,13 +16,11 @@ import migrate_data_v2_to_pg as mig  # noqa: E402
 class TestCardIntelMigration(unittest.TestCase):
     def test_frozen_ddl_contains_all_schemas_tables_and_catalog_patches(self) -> None:
         ddl = mig.DEFAULT_DDL_PATH.read_text(encoding="utf-8")
-        # Isolated schemas only; never touches public.*
         for schema in ("catalog", "price_engine", "grading_intel", "ocr_ops"):
             self.assertIn(f"CREATE SCHEMA IF NOT EXISTS {schema};", ddl)
         self.assertNotIn("ALTER TABLE public.", ddl)
         self.assertNotIn("CREATE TABLE public.", ddl)
 
-        # All 22 core tables + 5 new/patch tables
         for spec in mig.TABLE_COPY_SPECS:
             self.assertIn(f"CREATE TABLE IF NOT EXISTS {spec.pg_table}", ddl)
         for extra_table in (
@@ -35,7 +33,6 @@ class TestCardIntelMigration(unittest.TestCase):
         ):
             self.assertIn(f"CREATE TABLE IF NOT EXISTS {extra_table}", ddl)
 
-        # 5 Catalog-Fit Patches + universal anti-zero POP guard
         for token in (
             "release_group",
             "cover_image_path",
@@ -61,6 +58,20 @@ class TestCardIntelMigration(unittest.TestCase):
         self.assertEqual(mig.derive_release_group("PTCG", "SV-P", "Scarlet & Violet", "SV-P Promos"), "promo")
         self.assertEqual(mig.derive_release_group("PTCG", "SV1S", "Scarlet & Violet", "Scarlet ex"), "expansion")
         self.assertEqual(mig.derive_release_group("PTCG", "SVD", "Scarlet & Violet", "ex Starter Deck"), "deck")
+
+    def test_eight_brand_and_classic_deck_classification_and_quarantine(self) -> None:
+        self.assertEqual(mig.derive_release_group("PTCG", "CLF", "Scarlet & Violet", "Trading Card Game Classic"), "deck")
+        self.assertEqual(mig.derive_release_group("PTCG", "svB", "Scarlet & Violet", "頂級訓練家收藏箱ex"), "deck")
+        self.assertEqual(mig.derive_release_group("PTCG", "svHK", "Scarlet & Violet", "起始組合 古代故勒頓ex"), "deck")
+        self.assertEqual(mig.derive_release_group("PTCG", "SVE", "Scarlet & Violet", "Basic Energies"), "promo")
+        self.assertEqual(mig.derive_release_group("YGO", "TTD01", "Tactical-Try", "Tactical-Try Deck"), "deck")
+        self.assertEqual(mig.derive_release_group("LOR", "TFC", "Disney Lorcana Sets", "The First Chapter"), "expansion")
+        exact_map, _ = mig.build_oss_set_cover_index(
+            ["media_cache/sets/ptcg/jp/m2a.webp", "media_cache/sets/ptcg/jp/sv2a.webp"],
+            key_prefix="media_cache",
+        )
+        self.assertNotIn(("PTCG", "JP", "m2a"), exact_map)
+        self.assertIn(("PTCG", "JP", "sv2a"), exact_map)
 
     def test_oss_set_cover_matching_is_exact_and_normalized(self) -> None:
         keys = [
@@ -97,7 +108,6 @@ class TestCardIntelMigration(unittest.TestCase):
             (root / "02_price_engine").mkdir()
             (root / "03_grading_intel").mkdir()
 
-            # Build minimal synthetic 3 SQLite DBs matching all 22 table names
             c1 = sqlite3.connect(root / "01_catalog" / "artfct_catalog.sqlite")
             c1.executescript(
                 """
@@ -161,7 +171,6 @@ class TestCardIntelMigration(unittest.TestCase):
             self.assertEqual(report["derived_release_groups"], {"special": 1})
             self.assertEqual(report["taxonomy_counts"], {"taxonomy_series_eras": 1, "taxonomy_variant_labels": 1})
 
-            # Inject an orphan into price_engine and confirm FAIL
             c2_mut = sqlite3.connect(root / "02_price_engine" / "artfct_prices.sqlite")
             c2_mut.execute(
                 "INSERT INTO daily_price_rollups VALUES (2, 'ORPHAN-999', NULL, '2026-12-07', 'blended_index', 'JP', 'RAW', NULL, NULL, 'USD', 10.0, 10.0, 10.0, 10.0, 1, 0, '2026-12-07T00:00:00Z')"
@@ -172,17 +181,14 @@ class TestCardIntelMigration(unittest.TestCase):
             self.assertEqual(fail_report["status"], "FAIL")
             self.assertEqual(fail_report["orphan_checks"]["price_engine.daily_price_rollups"], 1)
 
-    def test_v2_1_migration_sql_contract_tokens(self) -> None:
+    def test_v2_1_and_v2_6_migration_sql_contract_tokens(self) -> None:
         files = mig.list_migration_sql_files(mig.DEFAULT_MIGRATIONS_DIR)
         names = [p.name for p in files]
-        self.assertEqual(
-            names,
-            [
-                "0001_card_intel_v2_baseline.sql",
-                "0002_card_intel_app_v2_and_admin_ops.sql",
-            ],
-        )
-        v21_sql = files[1].read_text(encoding="utf-8")
+        self.assertEqual(names, sorted(names))
+        self.assertIn("0001_card_intel_v2_baseline.sql", names)
+        self.assertIn("0002_card_intel_app_v2_and_admin_ops.sql", names)
+        self.assertIn("0011_sealed_8brands_and_price_trust.sql", names)
+        v21_sql = next(p for p in files if p.name.startswith("0002_")).read_text(encoding="utf-8")
         for token in (
             "CREATE SCHEMA IF NOT EXISTS telemetry;",
             "CREATE SCHEMA IF NOT EXISTS admin_ops;",
@@ -203,6 +209,24 @@ class TestCardIntelMigration(unittest.TestCase):
             "admin_ops.import_jobs",
         ):
             self.assertIn(token, v21_sql)
+
+        v26_sql = next(p for p in files if p.name.startswith("0011_")).read_text(encoding="utf-8")
+        for token in (
+            "catalog.sealed_products",
+            "catalog.sealed_box_contents",
+            "catalog.sealed_product_aliases",
+            "catalog.sealed_barcodes",
+            "price_engine.sealed_market_prices",
+            "freshness_status",
+            "catalog_market_index",
+            "catalog.v_missing_tc_titles",
+            "'LOR'",
+            "'RFB'",
+            "'MTG'",
+            "'WS'",
+            "'UA'",
+        ):
+            self.assertIn(token, v26_sql)
 
     def test_flagship_priority_and_community_slang_loader(self) -> None:
         self.assertEqual(mig.derive_flagship_priority("SV2a"), 100)

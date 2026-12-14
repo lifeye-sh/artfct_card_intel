@@ -1,8 +1,22 @@
+import type { CanonicalGameCode } from "./catalog-v1-core";
+
+export interface OcrVisualFingerprintHint {
+  dhash?: string;
+  rgb?: string;
+}
+
 export interface RecognizeCardHints {
   cardSet?: string;
   cardNumber?: string;
   cardCategory?: string;
   language?: string;
+  barcode?: string;
+  productForm?: "single_card" | "sealed_box";
+  gradingOrg?: string;
+  gradingScore?: string;
+  certNumber?: string;
+  ocrTextLines?: string[];
+  visualFingerprint?: OcrVisualFingerprintHint;
 }
 
 export interface RecognizeCardRequestBody {
@@ -54,12 +68,33 @@ export function buildOcrPaginationMeta(total: number, page: number, pageSize: nu
   };
 }
 
-export type CardCategoryLabel = "寶可夢" | "海賊王" | "遊戲王";
+export type CardCategoryLabel =
+  | "寶可夢"
+  | "海賊王"
+  | "遊戲王"
+  | "迪士尼洛卡納"
+  | "符文戰場"
+  | "魔法風雲會"
+  | "黑白雙翼"
+  | "Union Arena";
+
+export const ALL_CARD_CATEGORY_LABELS: readonly CardCategoryLabel[] = [
+  "寶可夢",
+  "海賊王",
+  "遊戲王",
+  "迪士尼洛卡納",
+  "符文戰場",
+  "魔法風雲會",
+  "黑白雙翼",
+  "Union Arena",
+];
+
 export type CardLanguageLabel = "英文" | "日文" | "繁體中文" | "簡體中文" | "其他";
 export type GradingOrgLabel = "PSA" | "BGS" | "CGC" | "TAG" | "ACE" | "ARS" | "GEA" | "其他" | "";
 
 export interface RecognizedIdentityPayload {
   productType: "graded" | "raw";
+  productForm?: "single_card" | "sealed_box";
   cardCategory: CardCategoryLabel;
   cardName: string;
   cardSet: string;
@@ -67,6 +102,7 @@ export interface RecognizedIdentityPayload {
   cardNumber: string;
   year: string;
   rarity?: string;
+  barcode?: string;
   gradingOrg: GradingOrgLabel;
   gradingScore: string;
   certNumber: string;
@@ -82,6 +118,8 @@ export interface OcrMarketPriceSnapshot {
   psa9PriceHKD: number | null;
   matchedPriceHKD: number | null;
   matchedPriceLabel: string | null;
+  freshnessStatus: "fresh" | "stale" | null;
+  verifiedFreshToday: boolean;
   dataSourceMode: string | null;
   provenanceLabel: string | null;
   asOfDate: string | null;
@@ -90,6 +128,7 @@ export interface OcrMarketPriceSnapshot {
 
 export interface RecognitionCandidate {
   canonicalId?: string | null;
+  sealedCanonicalId?: string | null;
   rarity?: string | null;
   imageUrl?: string | null;
   cardName: string;
@@ -98,6 +137,7 @@ export interface RecognitionCandidate {
   year: string;
   language: CardLanguageLabel;
   productType: "graded" | "raw";
+  productForm?: "single_card" | "sealed_box";
   cardCategory: CardCategoryLabel;
   gradingOrg: GradingOrgLabel;
   gradingScore: string;
@@ -128,7 +168,7 @@ export interface ParsedImageDataUrl {
   raw: string;
 }
 
-const VALID_CATEGORIES = new Set<string>(["寶可夢", "海賊王", "遊戲王"]);
+const VALID_CATEGORIES = new Set<string>(ALL_CARD_CATEGORY_LABELS);
 const VALID_LANGUAGES = new Set<string>(["英文", "日文", "繁體中文", "簡體中文", "其他"]);
 const VALID_GRADING_ORGS = new Set<string>(["PSA", "BGS", "CGC", "TAG", "ACE", "ARS", "GEA", "其他", ""]);
 
@@ -158,15 +198,15 @@ export const DEFAULT_OPENROUTER_VISION_MODELS = [
 ] as const;
 
 export const DEFAULT_OCR_USER_PROMPT =
-  "Analyze the trading card image(s) and return the strict JSON object.";
+  "Analyze the trading card or factory-sealed box image(s) and return the strict JSON object.";
 
-export const DEFAULT_OCR_SYSTEM_PROMPT = `TCG OCR for Pokemon/One Piece/Yu-Gi-Oh. Extract ONLY card identity & grading slab label.
+export const DEFAULT_OCR_SYSTEM_PROMPT = `TCG OCR across 8 brands (Pokemon/One Piece/Yu-Gi-Oh/Disney Lorcana/Riftbound/Magic: The Gathering/Weiss Schwarz/Union Arena). Extract ONLY card or factory-sealed box identity & grading slab label.
 Rules:
 1. Graded slab (PSA/BGS/CGC/ARS/TAG/ACE/GEA): productType="graded"; read gradingOrg, gradingScore (e.g. "10 — GEM-MT"), certNumber, year(4 digits), set, cardNumber AND verify against actual physical card inside. If label character != physical card, set labelCardMismatch=true, mismatchNote, status="uncertain", cardName=physical card.
-2. Raw card: productType="raw", gradingOrg/gradingScore/certNumber="". Read cardName, set code (e.g. SV2a, OP-05), exact cardNumber (e.g. 205/165; keep promos like SVP 085 without base denominator).
+2. Raw card or sealed box: productType="raw", gradingOrg/gradingScore/certNumber="". If factory-sealed booster/gift box, set productForm="sealed_box", cardName=box title, cardSet=set code, barcode=JAN/UPC if visible; otherwise productForm="single_card", read cardName, set code (e.g. SV2a, OP-05), exact cardNumber (e.g. 205/165; keep promos like SVP 085 without base denominator).
 3. Anti-hallucination: NEVER guess famous cards on blurry/back/blank images. If only card back or unreadable, return status="failed", confidence=0, empty fields.
-4. cardCategory: "寶可夢"|"海賊王"|"遊戲王". language: "英文"|"日文"|"繁體中文"|"簡體中文"|"其他" (for graded slabs, judge language from the physical card text inside, NOT the English PSA/CGC/BGS label header). cardName in ONE language only (no "/" stacking).
-5. Output strict JSON ONLY: {"status":"matched|uncertain|failed","confidence":0.95,"labelCardMismatch":false,"mismatchNote":"","identity":{"productType":"graded|raw","cardCategory":"寶可夢","cardName":"","cardSet":"","language":"日文","cardNumber":"","year":"","gradingOrg":"","gradingScore":"","certNumber":""},"candidates":[{"cardName":"","cardSet":"","cardNumber":"","year":""}],"uncertainFields":[]}.{{hints}}`;
+4. cardCategory: "寶可夢"|"海賊王"|"遊戲王"|"迪士尼洛卡納"|"符文戰場"|"魔法風雲會"|"黑白雙翼"|"Union Arena". language: "英文"|"日文"|"繁體中文"|"簡體中文"|"其他" (for graded slabs, judge language from the physical card text inside, NOT the English PSA/CGC/BGS label header). cardName in ONE language only (no "/" stacking).
+5. Output strict JSON ONLY: {"status":"matched|uncertain|failed","confidence":0.95,"labelCardMismatch":false,"mismatchNote":"","identity":{"productType":"graded|raw","productForm":"single_card|sealed_box","cardCategory":"寶可夢","cardName":"","cardSet":"","language":"日文","cardNumber":"","year":"","barcode":"","gradingOrg":"","gradingScore":"","certNumber":""},"candidates":[{"cardName":"","cardSet":"","cardNumber":"","year":""}],"uncertainFields":[]}.{{hints}}`;
 
 export function normalizePrimaryProvider(raw: string | null | undefined): OcrPrimaryProvider {
   const v = (raw ?? "").trim().toLowerCase();
@@ -212,6 +252,19 @@ export function formatOcrHintsLine(hints?: RecognizeCardHints): string {
   if (hints?.cardNumber?.trim()) hintParts.push(`cardNumber="${hints.cardNumber.trim()}"`);
   if (hints?.cardCategory?.trim()) hintParts.push(`cardCategory="${hints.cardCategory.trim()}"`);
   if (hints?.language?.trim()) hintParts.push(`language="${hints.language.trim()}"`);
+  if (hints?.barcode?.trim()) hintParts.push(`barcode="${hints.barcode.trim()}"`);
+  if (hints?.productForm) hintParts.push(`productForm="${hints.productForm}"`);
+  if (hints?.gradingOrg?.trim()) hintParts.push(`gradingOrg="${hints.gradingOrg.trim()}"`);
+  if (hints?.gradingScore?.trim()) hintParts.push(`gradingScore="${hints.gradingScore.trim()}"`);
+  if (Array.isArray(hints?.ocrTextLines) && hints.ocrTextLines.length > 0) {
+    const compactLines = hints.ocrTextLines
+      .map((l) => (typeof l === "string" ? l.trim() : ""))
+      .filter(Boolean)
+      .slice(0, 12);
+    if (compactLines.length > 0) {
+      hintParts.push(`onDeviceOcrLines=${JSON.stringify(compactLines)}`);
+    }
+  }
   if (hintParts.length === 0) return "";
   return `\nUser-provided hints (verify against the image, do not blindly trust if contradicting the card): ${hintParts.join(", ")}.`;
 }
@@ -294,18 +347,65 @@ export function normalizeCategory(raw: unknown): CardCategoryLabel {
   const trimmed = raw.trim();
   if (VALID_CATEGORIES.has(trimmed)) return trimmed as CardCategoryLabel;
   const lower = trimmed.toLowerCase();
-  if (lower.includes("one piece") || lower.includes("opcg") || lower.includes("optcg") || lower.includes("海賊") || lower.includes("海贼")) {
+  if (
+    lower.includes("one piece") ||
+    lower.includes("onepiece") ||
+    lower.includes("opcg") ||
+    lower.includes("optcg") ||
+    lower.includes("海賊") ||
+    lower.includes("海贼") ||
+    lower.includes("航海王")
+  ) {
     return "海賊王";
   }
-  if (lower.includes("yu-gi-oh") || lower.includes("yugioh") || lower.includes("ygo") || lower.includes("遊戲王") || lower.includes("游戏王")) {
+  if (
+    lower.includes("yu-gi-oh") ||
+    lower.includes("yugioh") ||
+    lower.includes("ygo") ||
+    lower.includes("遊戲王") ||
+    lower.includes("游戏王")
+  ) {
     return "遊戲王";
+  }
+  if (lower.includes("lorcana") || lower === "lor" || lower.includes("洛卡納") || lower.includes("洛卡纳")) {
+    return "迪士尼洛卡納";
+  }
+  if (lower.includes("riftbound") || lower === "rfb" || lower.includes("符文戰場") || lower.includes("符文战场")) {
+    return "符文戰場";
+  }
+  if (
+    lower.includes("magic") ||
+    lower === "mtg" ||
+    lower.includes("魔法風雲會") ||
+    lower.includes("魔法风云会") ||
+    lower.includes("萬智牌") ||
+    lower.includes("万智牌")
+  ) {
+    return "魔法風雲會";
+  }
+  if (
+    lower.includes("weiss") ||
+    lower.includes("weiß") ||
+    lower === "ws" ||
+    lower.includes("黑白雙翼") ||
+    lower.includes("黑白双翼")
+  ) {
+    return "黑白雙翼";
+  }
+  if (lower.includes("union arena") || lower.includes("union-arena") || lower === "ua") {
+    return "Union Arena";
   }
   return "寶可夢";
 }
 
-export function categoryLabelToGameCode(label: CardCategoryLabel): "PTCG" | "OPCG" | "YGO" {
+export function categoryLabelToGameCode(label: CardCategoryLabel): CanonicalGameCode {
   if (label === "海賊王") return "OPCG";
   if (label === "遊戲王") return "YGO";
+  if (label === "迪士尼洛卡納") return "LOR";
+  if (label === "符文戰場") return "RFB";
+  if (label === "魔法風雲會") return "MTG";
+  if (label === "黑白雙翼") return "WS";
+  if (label === "Union Arena") return "UA";
   return "PTCG";
 }
 
@@ -333,10 +433,6 @@ export function languageLabelToLangCode(label: CardLanguageLabel): "EN" | "JP" |
   return null;
 }
 
-/**
- * Ensures OCR `cardName` outputs ONE clean primary language rather than stacked
- * multilingual strings like "皮卡丘 / Pikachu / ピカチュウ" or "Mew ex (ミュウex)".
- */
 export function sanitizeSingleLanguageCardName(
   rawName: string,
   language: CardLanguageLabel,
@@ -392,18 +488,22 @@ export function sanitizeSingleLanguageCardName(
 
 export function normalizeIdentity(raw: Record<string, unknown>): RecognizedIdentityPayload {
   const productType = raw.productType === "graded" ? "graded" : "raw";
+  const productForm = raw.productForm === "sealed_box" ? "sealed_box" : undefined;
   const gradingOrg = productType === "graded" ? normalizeGradingOrg(raw.gradingOrg) : "";
   const cleanStr = (value: unknown) => (typeof value === "string" ? value.trim() : "");
   const language = normalizeLanguage(raw.language);
+  const cleanBarcode = cleanStr(raw.barcode).replace(/[^0-9A-Za-z]/g, "");
 
   return {
     productType,
+    ...(productForm ? { productForm } : {}),
     cardCategory: normalizeCategory(raw.cardCategory),
     cardName: sanitizeSingleLanguageCardName(cleanStr(raw.cardName), language),
     cardSet: cleanStr(raw.cardSet),
     language,
     cardNumber: cleanStr(raw.cardNumber),
     year: /^\d{4}$/.test(cleanStr(raw.year)) ? cleanStr(raw.year) : "",
+    ...(cleanBarcode ? { barcode: cleanBarcode } : {}),
     gradingOrg,
     gradingScore: productType === "graded" ? cleanStr(raw.gradingScore) : "",
     certNumber: productType === "graded" ? cleanStr(raw.certNumber).replace(/[^\dA-Z-]/gi, "") : "",
@@ -411,7 +511,7 @@ export function normalizeIdentity(raw: Record<string, unknown>): RecognizedIdent
 }
 
 export const SET_CODE_PATTERN =
-  /\b(WCS2\d|SV\d{1,2}(?:\.\d)?[A-Z]?|S\d{1,2}[A-Z]?|SM\d{1,2}[A-Z+]?|XY\d{1,2}[A-Z]?|BW\d{1,2}[A-Z]?|M\d[A-Z]?|SV-?P|S-?P|SM-?P|XY-?P|SWSHP|SVP|SWSH\d{1,2}(?:\.\d)?|MEW|OP-?\d{1,2}|EB-?\d{1,2}|PRB-?\d{1,2}|ST-?\d{1,2})\b/i;
+  /\b(WCS2\d|SV\d{1,2}(?:\.\d)?[A-Z]?|S\d{1,2}[A-Z]?|SM\d{1,2}[A-Z+]?|XY\d{1,2}[A-Z]?|BW\d{1,2}[A-Z]?|M\d[A-Z]?|SV-?P|S-?P|SM-?P|XY-?P|SWSHP|SVP|SWSH\d{1,2}(?:\.\d)?|MEW|CL[FLV]|SV[BFGHJKML]|OP-?\d{1,2}|EB-?\d{1,2}|PRB-?\d{1,2}|ST-?\d{1,2}|UA\d{2}[A-Z]{2}|OGN|SFD)\b/i;
 
 export function normalizeSetCodeToken(code: string): string {
   return code
@@ -608,11 +708,11 @@ export function parseStructuredModelJson(rawText: string): ParsedModelRecognitio
     identity.productType === "graded" && Boolean(identity.gradingOrg || identity.gradingScore);
 
   const status: "matched" | "uncertain" | "failed" =
-    parsed.status === "matched" && identity.cardName && !labelCardMismatch
+    parsed.status === "matched" && (identity.cardName || identity.barcode) && !labelCardMismatch
       ? "matched"
-      : parsed.status === "failed" && !identity.cardName && !hasRealGradeOnly
+      : parsed.status === "failed" && !identity.cardName && !identity.barcode && !hasRealGradeOnly
         ? "failed"
-        : identity.cardName || hasRealGradeOnly
+        : identity.cardName || identity.barcode || hasRealGradeOnly
           ? "uncertain"
           : "failed";
 
@@ -641,12 +741,17 @@ export const GEMINI_OCR_RESPONSE_SCHEMA = {
       type: "OBJECT",
       properties: {
         productType: { type: "STRING", enum: ["graded", "raw"] },
-        cardCategory: { type: "STRING", enum: ["寶可夢", "海賊王", "遊戲王"] },
+        productForm: { type: "STRING", enum: ["single_card", "sealed_box"] },
+        cardCategory: {
+          type: "STRING",
+          enum: [...ALL_CARD_CATEGORY_LABELS],
+        },
         cardName: { type: "STRING" },
         cardSet: { type: "STRING" },
         language: { type: "STRING", enum: ["英文", "日文", "繁體中文", "簡體中文", "其他"] },
         cardNumber: { type: "STRING" },
         year: { type: "STRING" },
+        barcode: { type: "STRING" },
         gradingOrg: {
           type: "STRING",
           enum: ["PSA", "BGS", "CGC", "TAG", "ACE", "ARS", "GEA", "其他", ""],
@@ -689,24 +794,153 @@ export const GEMINI_OCR_RESPONSE_SCHEMA = {
   required: ["status", "confidence", "identity", "uncertainFields", "labelCardMismatch"],
 };
 
+export interface SealedVisualFingerprintEntry {
+  id: string;
+  dhash: string;
+  rgb: string;
+}
+
+export interface SealedVisualFingerprintHit {
+  id: string;
+  hamming: number;
+  rgbL1: number;
+  similarity: number;
+}
+
+const NIBBLE_POPCOUNT = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4] as const;
+
+export function hammingDistance64Hex(a: string, b: string): number {
+  if (a.length !== 16 || b.length !== 16) return 64;
+  let dist = 0;
+  for (let i = 0; i < 16; i++) {
+    const va = Number.parseInt(a[i], 16);
+    const vb = Number.parseInt(b[i], 16);
+    if (Number.isNaN(va) || Number.isNaN(vb)) return 64;
+    dist += NIBBLE_POPCOUNT[(va ^ vb) & 0xf];
+  }
+  return dist;
+}
+
+export function meanRgbHexL1Distance(aHex: string, bHex: string): number {
+  if (aHex.length !== 96 || bHex.length !== 96) return 255;
+  let sum = 0;
+  for (let i = 0; i < 48; i++) {
+    const va = Number.parseInt(aHex.slice(i * 2, i * 2 + 2), 16);
+    const vb = Number.parseInt(bHex.slice(i * 2, i * 2 + 2), 16);
+    if (Number.isNaN(va) || Number.isNaN(vb)) return 255;
+    sum += Math.abs(va - vb);
+  }
+  return sum / 48;
+}
+
+export function matchSealedVisualFingerprintEntries(
+  entries: readonly SealedVisualFingerprintEntry[],
+  visualDhash?: string,
+  visualRgb?: string,
+  topK = 5,
+): SealedVisualFingerprintHit[] {
+  const dh = (visualDhash ?? "").trim().toLowerCase();
+  const rgbHex = (visualRgb ?? "").trim().toLowerCase();
+  if (!/^[0-9a-f]{16}$/.test(dh) || !/^[0-9a-f]{96}$/.test(rgbHex) || entries.length === 0) {
+    return [];
+  }
+  const hits: SealedVisualFingerprintHit[] = [];
+  for (const entry of entries) {
+    const entryDh = entry.dhash.trim().toLowerCase();
+    const entryRgb = entry.rgb.trim().toLowerCase();
+    const hamming = hammingDistance64Hex(dh, entryDh);
+    if (hamming > 22) continue;
+    const rgbL1 = meanRgbHexL1Distance(rgbHex, entryRgb);
+    if (rgbL1 > 42) continue;
+    const similarity = Math.max(0, 1 - (hamming / 64) * 0.56 - (rgbL1 / 120) * 0.44);
+    hits.push({ id: entry.id, hamming, rgbL1, similarity });
+  }
+  hits.sort((a, b) => b.similarity - a.similarity);
+  return hits.slice(0, topK);
+}
+
+const LAYER1_SLAB_ORG_SCORE_RE =
+  /\b(PSA|BGS|BECKETT|CGC|TAG|ACE|ARS|GEA)\b(?:[^0-9A-Za-z\u4e00-\u9fff]{0,18}(?:GEM\s*M(?:I?NT|T)|PRISTINE|MINT|NM-?MT|EX-?MT)?[^0-9]{0,8}(10\+|10(?:\.0)?|9\.5|9(?:\.0)?|8\.5|8(?:\.0)?|[1-7](?:\.5|\.0)?))?/i;
+
+const LAYER1_SEALED_CUE_RE =
+  /スペシャル\s*BOX|SPECIAL\s*BOX|ポンチョを着たピカチュウ|ポケモン切手\s*BOX|見返り美人|25TH\s*ANNIVERSARY\s*GOLDEN\s*BOX|PRECIOUS\s*COLLECTOR\s*BOX|ELITE\s*TRAINER\s*BOX|ULTRA[-\s]*PREMIUM\s*COLLECTION|\bBOOSTER\s*BOX\b|\bBOOSTER\s*BUNDLE\b|拡張パック|強化拡張パック|ハイクラスパック|特別禮盒|特别礼盒|原封卡盒/i;
+
+const LAYER1_SINGLE_CARD_COMBAT_RE =
+  /\b(HP\s*\d{2,3}|WEAKNESS|RESISTANCE|RETREAT|COUNTER\s*\+?\d000|ATK\s*\/\s*\d{2,4})\b|弱点|抵抗力|にげる/i;
+
 export interface ParsedMetadataLookupHints {
   cardSet: string;
   cardNumber: string;
-  gameCode: "PTCG" | "OPCG" | "YGO" | null;
+  barcode?: string;
+  productForm?: "single_card" | "sealed_box";
+  gradingOrg?: GradingOrgLabel;
+  gradingScore?: string;
+  certNumber?: string;
+  sealedQueryText?: string;
+  visualFingerprint?: OcrVisualFingerprintHint;
+  gameCode: CanonicalGameCode | null;
   langCode: "EN" | "JP" | "TC" | "SC" | null;
-  mode: "set_and_number" | "number_only" | "set_only" | "empty";
+  mode: "sealed_lookup" | "set_and_number" | "number_only" | "set_only" | "empty";
 }
 
-/**
- * Parses metadata-only lookup hints (without images), including splitting combined inputs
- * such as `cardSet="SV2a 205/165"` or `cardNumber="OP05-119"` / `"227/S-P"`.
- */
 export function parseMetadataLookupHints(hints?: RecognizeCardHints): ParsedMetadataLookupHints {
   let cardSet = (hints?.cardSet ?? "").trim();
   let cardNumber = (hints?.cardNumber ?? "").trim().replace(/^#/, "");
+  let cleanBarcode = (hints?.barcode ?? "").trim().replace(/[^0-9A-Za-z]/g, "");
+  let productForm = hints?.productForm;
+  let gradingOrg: GradingOrgLabel = hints?.gradingOrg ? normalizeGradingOrg(hints.gradingOrg) : "";
+  let gradingScore = (hints?.gradingScore ?? "").trim();
+  let certNumber = (hints?.certNumber ?? "").trim().replace(/[^\dA-Z-]/gi, "");
+  let sealedQueryText = "";
 
-  // If user typed "SV2a 205/165" or "m2a 246" into cardSet while leaving cardNumber empty
-  if (cardSet && !cardNumber) {
+  const cleanLines = Array.isArray(hints?.ocrTextLines)
+    ? hints.ocrTextLines.map((l) => (typeof l === "string" ? l.trim() : "")).filter(Boolean)
+    : [];
+  const ocrBlob = cleanLines.join(" | ");
+
+  if (ocrBlob) {
+    const slabMatch = LAYER1_SLAB_ORG_SCORE_RE.exec(ocrBlob);
+    if (slabMatch) {
+      if (!gradingOrg) gradingOrg = normalizeGradingOrg(slabMatch[1]);
+      if (!gradingScore && slabMatch[2]) gradingScore = slabMatch[2].replace(/\.0$/, "");
+      if (!certNumber) {
+        const certMatch = /\b(\d{8,10})\b/.exec(ocrBlob);
+        if (certMatch) certNumber = certMatch[1];
+      }
+    }
+
+    const hasSlabOrCombat = Boolean(gradingOrg) || LAYER1_SINGLE_CARD_COMBAT_RE.test(ocrBlob);
+    if (!cleanBarcode && !hasSlabOrCombat) {
+      const janMatch = /\b((?:4521329|4549660|4570118|4904810|0?820650)\d{5,6})\b/.exec(ocrBlob);
+      if (janMatch) cleanBarcode = janMatch[1];
+    }
+
+    if (!productForm && !hasSlabOrCombat && (cleanBarcode || LAYER1_SEALED_CUE_RE.test(ocrBlob))) {
+      productForm = "sealed_box";
+    }
+
+    if (productForm === "sealed_box") {
+      sealedQueryText = cleanLines.slice(0, 4).join(" ").slice(0, 120).trim();
+    }
+
+    if (!cardNumber && productForm !== "sealed_box") {
+      const opLineMatch = /\b((?:OP|EB|PRB|ST)-?\d{1,2}-\d{1,3})\b/i.exec(ocrBlob);
+      const jpPromoLineMatch = /\b(\d{1,4}\s*\/\s*(?:SV-P|S-P|SM-P|XY-P))\b/i.exec(ocrBlob);
+      const fracMatch = /\b(\d{1,3}\s*\/\s*\d{2,3})\b/.exec(ocrBlob);
+      const slabHashNumMatch = /(?:^|\s|\|)#(\d{2,3})\b/.exec(ocrBlob);
+      if (opLineMatch) cardNumber = opLineMatch[1].replace(/\s+/g, "");
+      else if (jpPromoLineMatch) cardNumber = jpPromoLineMatch[1].replace(/\s+/g, "");
+      else if (fracMatch) cardNumber = fracMatch[1].replace(/\s+/g, "");
+      else if (slabHashNumMatch && gradingOrg) cardNumber = slabHashNumMatch[1];
+    }
+
+    if (!cardSet) {
+      const extractedCode = extractSetCodeCandidate(ocrBlob);
+      if (extractedCode) cardSet = extractedCode;
+    }
+  }
+
+  if (cardSet && !cardNumber && productForm !== "sealed_box") {
     const splitMatch = /^([A-Za-z][A-Za-z0-9.-]{1,12})\s+#?(\d{1,4}(?:\s*\/\s*(?:\d{1,4}|[A-Za-z-]+))?)$/.exec(cardSet);
     if (splitMatch) {
       cardSet = splitMatch[1].trim();
@@ -714,7 +948,6 @@ export function parseMetadataLookupHints(hints?: RecognizeCardHints): ParsedMeta
     }
   }
 
-  // If cardNumber carries an embedded One Piece set prefix like "OP05-119" / "ST-01-012"
   if (!cardSet && cardNumber) {
     const opEmbed = /^(OP|EB|PRB|ST)-?(\d{1,2})-(\d{1,3})$/i.exec(cardNumber);
     if (opEmbed) {
@@ -730,18 +963,45 @@ export function parseMetadataLookupHints(hints?: RecognizeCardHints): ParsedMeta
   }
 
   const rawCat = (hints?.cardCategory ?? "").trim();
-  let gameCode: "PTCG" | "OPCG" | "YGO" | null = null;
+  let gameCode: CanonicalGameCode | null = null;
   if (rawCat) {
     gameCode = categoryLabelToGameCode(normalizeCategory(rawCat));
-  } else if (/^(OP|EB|PRB|ST)-?\d/i.test(cardSet) || /^(OP|EB|PRB|ST)-?\d/i.test(cardNumber)) {
+  } else if (/^(OP|EB|PRB|ST)-?\d/i.test(cardSet) || /^(OP|EB|PRB|ST)-?\d/i.test(cardNumber) || /\bONE\s*PIECE\b|ワンピース/i.test(ocrBlob)) {
     gameCode = "OPCG";
+  } else if (/^UA\d{2}/i.test(cardSet) || /^UA\d{2}/i.test(cardNumber)) {
+    gameCode = "UA";
+  } else if (/\bYU-?GI-?OH\b|遊戯王|遊戲王/i.test(ocrBlob)) {
+    gameCode = "YGO";
+  } else if (/\bLORCANA\b/i.test(ocrBlob)) {
+    gameCode = "LOR";
   }
 
   const rawLang = (hints?.language ?? "").trim();
-  const langCode = rawLang ? languageLabelToLangCode(normalizeLanguage(rawLang)) : null;
+  let langCode = rawLang ? languageLabelToLangCode(normalizeLanguage(rawLang)) : null;
+  if (!langCode && ocrBlob) {
+    if (/\bJAPANESE\b/i.test(ocrBlob) || HAS_KANA.test(ocrBlob) || cleanBarcode.startsWith("45") || cleanBarcode.startsWith("49")) {
+      langCode = "JP";
+    } else if (/\bTRADITIONAL\s*CHINESE\b/i.test(ocrBlob)) {
+      langCode = "TC";
+    } else if (/\bSIMPLIFIED\s*CHINESE\b/i.test(ocrBlob)) {
+      langCode = "SC";
+    } else if (/\bENGLISH\b/i.test(ocrBlob) || cleanBarcode.startsWith("0820650") || cleanBarcode.startsWith("820650")) {
+      langCode = "EN";
+    }
+  }
 
-  const mode: ParsedMetadataLookupHints["mode"] =
-    cardSet && cardNumber
+  const cleanDhash = (hints?.visualFingerprint?.dhash ?? "").trim().toLowerCase();
+  const cleanRgb = (hints?.visualFingerprint?.rgb ?? "").trim().toLowerCase();
+  const hasValidVisualFp = /^[0-9a-f]{16}$/.test(cleanDhash) && /^[0-9a-f]{96}$/.test(cleanRgb);
+
+  const isSealedMode = Boolean(
+    cleanBarcode ||
+      productForm === "sealed_box" ||
+      (hasValidVisualFp && productForm !== "single_card" && !gradingOrg && !cardNumber),
+  );
+  const mode: ParsedMetadataLookupHints["mode"] = isSealedMode
+    ? "sealed_lookup"
+    : cardSet && cardNumber
       ? "set_and_number"
       : cardNumber
         ? "number_only"
@@ -749,7 +1009,20 @@ export function parseMetadataLookupHints(hints?: RecognizeCardHints): ParsedMeta
           ? "set_only"
           : "empty";
 
-  return { cardSet, cardNumber, gameCode, langCode, mode };
+  return {
+    cardSet,
+    cardNumber,
+    ...(cleanBarcode ? { barcode: cleanBarcode } : {}),
+    ...(productForm ? { productForm } : {}),
+    ...(gradingOrg ? { gradingOrg } : {}),
+    ...(gradingScore ? { gradingScore } : {}),
+    ...(certNumber ? { certNumber } : {}),
+    ...(sealedQueryText ? { sealedQueryText } : {}),
+    ...(hasValidVisualFp ? { visualFingerprint: { dhash: cleanDhash, rgb: cleanRgb } } : {}),
+    gameCode,
+    langCode,
+    mode,
+  };
 }
 
 export function extractLeadingCardSortNumber(cardNumber: string): number | null {
@@ -831,17 +1104,11 @@ export function extractMeaningfulCardTokens(raw: string): string[] {
     .filter((tok) => {
       if (!tok) return false;
       if (GENERIC_CARD_NAME_TOKENS.has(tok)) return false;
-      // Keep any CJK/Kana token >=1 char or Latin/digit token >=2 chars
       if (/[\u3040-\u30ff\u4e00-\u9fff]/.test(tok)) return true;
       return tok.length >= 2;
     });
 }
 
-/**
- * Scores card name similarity (0..100) while ignoring generic TCG suffixes (ex/V/GX/holo)
- * so unrelated cards like "Team Rocket's Mewtwo ex" vs "Bellibolt ex" score 0 instead of
- * falsely matching on "ex".
- */
 export function scoreCardNameSimilarity(
   queryName: string,
   candidateNames: Array<string | null | undefined>,
@@ -891,10 +1158,6 @@ export function scoreCardNameSimilarity(
   return best;
 }
 
-/**
- * Scores bidirectional set name/code similarity (0..100), handling suffix variations
- * such as "Mega Dream ex" matching DB set "Mega Dream".
- */
 export function scoreSetNameSimilarity(
   querySet: string,
   candidateSetNames: Array<string | null | undefined>,
@@ -939,10 +1202,6 @@ export function scoreSetNameSimilarity(
   return best;
 }
 
-/**
- * Guards weak P1 set matches (such as denominator-only set guesses) against locking onto
- * a completely unrelated card when the AI already extracted a meaningful card name.
- */
 export function shouldAcceptP1SetMatch(
   setSignal: string | null,
   queryCardName: string,
@@ -954,6 +1213,12 @@ export function shouldAcceptP1SetMatch(
   const hasMeaningfulName = extractMeaningfulCardTokens(queryCardName).length > 0;
   if (!hasMeaningfulName) return true;
   return topNameScore >= 40;
+}
+
+export function isUnnumberedTrophyOrPromoNumber(cardNumber: string | null | undefined): boolean {
+  const cleaned = (cardNumber ?? "").trim();
+  if (!cleaned) return true;
+  return !/\d/.test(cleaned) || /^(?:PROMO|NONE|N\/A|UNNUMBERED|—|-)$/i.test(cleaned);
 }
 
 export interface CatalogCandidateScoreInput {
@@ -977,11 +1242,13 @@ export function scoreCatalogAlignmentCandidate(input: CatalogCandidateScoreInput
   nameScore: number;
   setScore: number;
   numberExact: boolean;
+  trophyLockedOut: boolean;
 } {
   const { candidate } = input;
   const nameScore = scoreCardNameSimilarity(input.queryCardName, candidate.cardNames);
   const setScore = scoreSetNameSimilarity(input.queryCardSet, candidate.setNames, candidate.setCode);
-  const numberExact = input.numberVariantsUpper.includes(candidate.cardNumber.trim().toUpperCase());
+  const unnumbered = isUnnumberedTrophyOrPromoNumber(candidate.cardNumber);
+  const numberExact = !unnumbered && input.numberVariantsUpper.includes(candidate.cardNumber.trim().toUpperCase());
 
   let totalScore = nameScore;
   if (numberExact) totalScore += 20;
@@ -989,17 +1256,31 @@ export function scoreCatalogAlignmentCandidate(input: CatalogCandidateScoreInput
   else if (setScore >= 50) totalScore += 18;
 
   const qYear = Number.parseInt((input.queryYear ?? "").trim(), 10);
-  if (Number.isFinite(qYear) && qYear >= 1995 && qYear <= 2035 && candidate.releaseYear) {
+  const hasValidQYear = Number.isFinite(qYear) && qYear >= 1995 && qYear <= 2035;
+  if (hasValidQYear && candidate.releaseYear) {
     const diff = Math.abs(qYear - candidate.releaseYear);
     if (diff === 0) totalScore += 12;
-    else if (diff >= 2) totalScore -= 8;
+    else if (diff === 1) totalScore -= 6;
+    else if (diff === 2) totalScore -= 26;
+    else if (diff >= 3) totalScore -= 48;
+  }
+
+  let trophyLockedOut = false;
+  if (unnumbered) {
+    if (nameScore < 92) {
+      trophyLockedOut = true;
+      totalScore -= 60;
+    } else if (hasValidQYear && candidate.releaseYear && qYear !== candidate.releaseYear) {
+      trophyLockedOut = true;
+      totalScore -= 60;
+    }
   }
 
   if (input.queryLangCode && candidate.language.toUpperCase() === input.queryLangCode.toUpperCase()) {
     totalScore += 10;
   }
 
-  return { totalScore, nameScore, setScore, numberExact };
+  return { totalScore, nameScore, setScore, numberExact, trophyLockedOut };
 }
 
 export interface RawCardPriceSummaryInput {
@@ -1009,6 +1290,7 @@ export interface RawCardPriceSummaryInput {
   primary_graded_label?: string | null;
   primary_graded_hkd?: string | number | null;
   reference_price_hkd?: string | number | null;
+  freshness_status?: "fresh" | "stale" | string | null;
   data_source_mode?: string | null;
   provenance_label?: string | null;
   as_of_date?: string | null;
@@ -1022,70 +1304,101 @@ function toFinitePositivePrice(value: string | number | null | undefined): numbe
   return Math.round(n * 100) / 100;
 }
 
+function extractLeadingNumericScore(rawScore: string): string {
+  const trimmed = rawScore.trim();
+  if (!trimmed) return "";
+  const m = /^(10\+|10(?:\.0)?|9\.5|9(?:\.0)?|8\.5|8(?:\.0)?|[1-7](?:\.5|\.0)?)\b/i.exec(trimmed);
+  if (!m) return trimmed.toUpperCase();
+  const token = m[1].toUpperCase();
+  if (token === "10.0") return "10";
+  if (token === "9.0") return "9";
+  if (token === "8.0") return "8";
+  return token;
+}
+
 export function buildOcrMarketPriceSnapshot(
   row: RawCardPriceSummaryInput | null | undefined,
   context?: {
     productType?: "graded" | "raw" | string | null;
     gradingOrg?: string | null;
     gradingScore?: string | null;
+    recognitionStatus?: "matched" | "uncertain" | "failed" | "fallback" | null;
+    exactTierPriceHKD?: number | null;
+    exactTierLabel?: string | null;
   },
 ): OcrMarketPriceSnapshot | null {
   if (!row) return null;
-  const rawPriceHKD = toFinitePositivePrice(row.raw_nm_hkd);
-  const psa10PriceHKD = toFinitePositivePrice(row.psa10_hkd);
-  const psa9PriceHKD = toFinitePositivePrice(row.psa9_hkd);
-  const gradedPriceHKD = toFinitePositivePrice(row.primary_graded_hkd) ?? psa10PriceHKD ?? psa9PriceHKD;
+  const rawFreshness = (row.freshness_status ?? "").toString().trim().toLowerCase();
+  const isStale = rawFreshness === "stale";
+
+  const rawPriceHKD = isStale ? null : toFinitePositivePrice(row.raw_nm_hkd);
+  const psa10PriceHKD = isStale ? null : toFinitePositivePrice(row.psa10_hkd);
+  const psa9PriceHKD = isStale ? null : toFinitePositivePrice(row.psa9_hkd);
+  const gradedPriceHKD = isStale
+    ? null
+    : (toFinitePositivePrice(row.primary_graded_hkd) ?? psa10PriceHKD ?? psa9PriceHKD);
   const gradedLabel =
     gradedPriceHKD != null
       ? (row.primary_graded_label?.trim() || (psa10PriceHKD != null ? "PSA 10" : psa9PriceHKD != null ? "PSA 9" : "GRADED"))
       : null;
-  const referencePriceHKD =
-    toFinitePositivePrice(row.reference_price_hkd) ?? gradedPriceHKD ?? rawPriceHKD;
+  const summaryReferencePriceHKD = isStale
+    ? null
+    : (toFinitePositivePrice(row.reference_price_hkd) ?? gradedPriceHKD ?? rawPriceHKD);
+
+  const exactTierPrice = isStale ? null : toFinitePositivePrice(context?.exactTierPriceHKD);
 
   if (
-    referencePriceHKD == null &&
+    !isStale &&
+    summaryReferencePriceHKD == null &&
     rawPriceHKD == null &&
     gradedPriceHKD == null &&
     psa10PriceHKD == null &&
-    psa9PriceHKD == null
+    psa9PriceHKD == null &&
+    exactTierPrice == null
   ) {
     return null;
   }
 
+  const freshnessStatus: "fresh" | "stale" = isStale ? "stale" : "fresh";
+  const recStatus = context?.recognitionStatus ?? "matched";
   const productType = (context?.productType ?? "").toLowerCase();
   const org = (context?.gradingOrg ?? "").trim().toUpperCase();
-  const score = (context?.gradingScore ?? "").trim();
+  const scoreNorm = extractLeadingNumericScore(context?.gradingScore ?? "");
 
   let matchedPriceHKD: number | null = null;
   let matchedPriceLabel: string | null = null;
 
-  if (productType === "graded" || org) {
-    if (org === "PSA" && /^10(?:\.0)?$/.test(score) && psa10PriceHKD != null) {
-      matchedPriceHKD = psa10PriceHKD;
-      matchedPriceLabel = "PSA 10";
-    } else if (org === "PSA" && /^9(?:\.0)?$/.test(score) && psa9PriceHKD != null) {
-      matchedPriceHKD = psa9PriceHKD;
-      matchedPriceLabel = "PSA 9";
-    } else if (gradedPriceHKD != null) {
-      matchedPriceHKD = gradedPriceHKD;
-      matchedPriceLabel = gradedLabel ?? "GRADED";
-    } else if (rawPriceHKD != null) {
-      matchedPriceHKD = rawPriceHKD;
-      matchedPriceLabel = "RAW";
-    } else {
-      matchedPriceHKD = referencePriceHKD;
-      matchedPriceLabel = "REF";
+  if (!isStale && recStatus === "matched") {
+    if (productType === "graded" || org) {
+      if (org === "PSA" && scoreNorm === "10" && psa10PriceHKD != null) {
+        matchedPriceHKD = psa10PriceHKD;
+        matchedPriceLabel = "PSA 10";
+      } else if (org === "PSA" && scoreNorm === "9" && psa9PriceHKD != null) {
+        matchedPriceHKD = psa9PriceHKD;
+        matchedPriceLabel = "PSA 9";
+      } else if (org && scoreNorm && exactTierPrice != null) {
+        matchedPriceHKD = exactTierPrice;
+        matchedPriceLabel = context?.exactTierLabel?.trim() || `${org} ${scoreNorm}`;
+      }
+    } else if (productType === "raw") {
+      if (rawPriceHKD != null) {
+        matchedPriceHKD = rawPriceHKD;
+        matchedPriceLabel = "RAW";
+      }
     }
-  } else if (rawPriceHKD != null) {
-    matchedPriceHKD = rawPriceHKD;
-    matchedPriceLabel = "RAW";
-  } else if (gradedPriceHKD != null) {
-    matchedPriceHKD = gradedPriceHKD;
-    matchedPriceLabel = gradedLabel ?? "GRADED";
-  } else {
-    matchedPriceHKD = referencePriceHKD;
-    matchedPriceLabel = "REF";
   }
+
+  // Strict P0 Anti-Impersonation Gate:
+  // Whenever an item condition (graded/raw) or recognition status is evaluated,
+  // referencePriceHKD MUST strictly equal matchedPriceHKD so CGC 9 / BGS 9.5 / raw / uncertain
+  // cards NEVER leak PSA 10's summary price as a headline reference price.
+  const hasContextualScope = Boolean(
+    productType === "graded" ||
+      productType === "raw" ||
+      org ||
+      (context?.recognitionStatus && context.recognitionStatus !== "matched"),
+  );
+  const referencePriceHKD = hasContextualScope ? matchedPriceHKD : summaryReferencePriceHKD;
 
   return {
     currency: "HKD",
@@ -1097,6 +1410,8 @@ export function buildOcrMarketPriceSnapshot(
     psa9PriceHKD,
     matchedPriceHKD,
     matchedPriceLabel,
+    freshnessStatus,
+    verifiedFreshToday: matchedPriceHKD != null,
     dataSourceMode: row.data_source_mode ?? null,
     provenanceLabel: row.provenance_label ?? null,
     asOfDate: row.as_of_date ? String(row.as_of_date).slice(0, 10) : null,

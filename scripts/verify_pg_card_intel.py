@@ -14,21 +14,30 @@ import os
 import sys
 from pathlib import Path
 
-from migrate_data_v2_to_pg import TABLE_COPY_SPECS, open_sqlite_ro, verify_pg_state
+from migrate_data_v2_to_pg import (
+    get_active_copy_specs,
+    open_sqlite_ro,
+    resolve_handoff_sqlite_paths,
+    verify_pg_state,
+)
 
 
 def load_expected_counts(data_dir: Path) -> dict[str, int]:
+    paths = resolve_handoff_sqlite_paths(data_dir)
+    has_sealed = paths["sealed_catalog"].is_file()
     conns = {
-        "catalog": open_sqlite_ro(data_dir / "01_catalog" / "artfct_catalog.sqlite"),
-        "price_engine": open_sqlite_ro(data_dir / "02_price_engine" / "artfct_prices.sqlite"),
-        "grading_intel": open_sqlite_ro(data_dir / "03_grading_intel" / "artfct_grading_intel.sqlite"),
+        "catalog": open_sqlite_ro(paths["catalog"]),
+        "price_engine": open_sqlite_ro(paths["price_engine"]),
+        "grading_intel": open_sqlite_ro(paths["grading_intel"]),
     }
+    if has_sealed:
+        conns["sealed_catalog"] = open_sqlite_ro(paths["sealed_catalog"])
     try:
         return {
             spec.pg_table: int(
                 conns[spec.db_key].execute(f'SELECT COUNT(*) FROM "{spec.sqlite_table}"').fetchone()[0]
             )
-            for spec in TABLE_COPY_SPECS
+            for spec in get_active_copy_specs(has_sealed)
         }
     finally:
         for conn in conns.values():

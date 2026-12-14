@@ -60,6 +60,7 @@ services:
         NPM_REGISTRY: ${NPM_REGISTRY:-}
         APT_MIRROR: ${APT_MIRROR:-}
         PIP_INDEX_URL: ${PIP_INDEX_URL:-}
+        NEXT_PUBLIC_DEFAULT_ADMIN_LOCALE: ${NEXT_PUBLIC_DEFAULT_ADMIN_LOCALE:-zh-CN}
     image: artfct/card-intel-web:${CARD_INTEL_IMAGE_TAG:-latest}
     container_name: ${COMPOSE_PROJECT_NAME:-artfct-card-intel-prod}-web
     restart: unless-stopped
@@ -71,6 +72,7 @@ services:
       PORT: "3100"
       CARD_INTEL_DATABASE_URL: postgresql://${CARD_INTEL_PG_USER:-artfct_card_intel}:${CARD_INTEL_PG_PASSWORD}@card-intel-pg:5432/${CARD_INTEL_PG_DB:-artfct_card_intel}
       CARD_INTEL_MEDIA_CACHE_DIR: /data/media-cache
+      CARD_INTEL_LOCAL_MEDIA_DIR: ${CARD_INTEL_LOCAL_MEDIA_DIR:-}
       CARD_INTEL_OCR_IMAGES_DIR: /data/ocr-log-images
       CARD_INTEL_DB_OPS_DIR: /data/db-ops
     ports:

@@ -4,9 +4,12 @@ import {
   buildOcrMarketPriceSnapshot,
   buildOcrPaginationMeta,
   buildOllamaEndpointUrl,
+  categoryLabelToGameCode,
   extractLeadingCardSortNumber,
   extractSetCodeCandidate,
+  matchSealedVisualFingerprintEntries,
   normalizeCardNumberForSet,
+  normalizeCategory,
   normalizeOcrPagination,
   normalizePrimaryProvider,
   parseFallbackModelList,
@@ -32,6 +35,14 @@ describe("ocr-recognize-core", () => {
     expect(parsed?.mimeType).toBe("image/jpeg");
     expect(parseImageDataUrl("https://example.com/a.jpg")).toBeNull();
     expect(parseImageDataUrl("data:image/jpeg;base64,abc")).toBeNull();
+  });
+
+  it("supports all 8 canonical TCG brands in OCR category mapping", () => {
+    expect(categoryLabelToGameCode(normalizeCategory("Disney Lorcana"))).toBe("LOR");
+    expect(categoryLabelToGameCode(normalizeCategory("Riftbound"))).toBe("RFB");
+    expect(categoryLabelToGameCode(normalizeCategory("Magic: The Gathering"))).toBe("MTG");
+    expect(categoryLabelToGameCode(normalizeCategory("Weiss Schwarz"))).toBe("WS");
+    expect(categoryLabelToGameCode(normalizeCategory("Union Arena"))).toBe("UA");
   });
 
   it("sanitizes stacked multilingual card names to the card's single language", () => {
@@ -123,7 +134,7 @@ describe("ocr-recognize-core", () => {
     ]);
   });
 
-  it("parses imageless metadata hints for set+number, number-only, set-only, and combined strings", () => {
+  it("parses imageless metadata hints for set+number, number-only, set-only, sealed barcode, on-device ocrTextLines, and visual fingerprints", () => {
     expect(parseMetadataLookupHints({ cardSet: "SV2a", cardNumber: "205/165" })).toEqual({
       cardSet: "SV2a",
       cardNumber: "205/165",
@@ -148,6 +159,40 @@ describe("ocr-recognize-core", () => {
       mode: "set_and_number",
     });
 
+    const onDeviceSlab = parseMetadataLookupHints({
+      ocrTextLines: ["2023 POKEMON JAPANESE SV2a-POKEMON 151", "#150 MEWTWO", "CGC 9", "1401002345"],
+    });
+    expect(onDeviceSlab.mode).toBe("set_and_number");
+    expect(onDeviceSlab.cardSet).toBe("SV2A");
+    expect(onDeviceSlab.cardNumber).toBe("150");
+    expect(onDeviceSlab.gradingOrg).toBe("CGC");
+    expect(onDeviceSlab.gradingScore).toBe("9");
+    expect(onDeviceSlab.langCode).toBe("JP");
+
+    const onDeviceBox = parseMetadataLookupHints({
+      ocrTextLines: ["ポケモンカードゲーム", "強化拡張パック 151", "4521329346045"],
+    });
+    expect(onDeviceBox.mode).toBe("sealed_lookup");
+    expect(onDeviceBox.barcode).toBe("4521329346045");
+    expect(onDeviceBox.productForm).toBe("sealed_box");
+
+    const sampleRgb =
+      "c2cfc68eb09dbec2b9e4e8e678817b71847ebba44b7297909c988e586a6c67695e818b7cffffffdddddd949490c0c4bd";
+    expect(
+      parseMetadataLookupHints({
+        visualFingerprint: { dhash: "c0c89645d4d47c1c", rgb: sampleRgb },
+      }).mode,
+    ).toBe("sealed_lookup");
+
+    const fpHits = matchSealedVisualFingerprintEntries(
+      [{ id: "ARTFCT-SLD-PTCG-JP-34E55A88D553", dhash: "c0c89645d4d47c1c", rgb: sampleRgb }],
+      "c0c89645d4d47c1c",
+      sampleRgb,
+    );
+    expect(fpHits[0]?.id).toBe("ARTFCT-SLD-PTCG-JP-34E55A88D553");
+    expect(fpHits[0]?.similarity).toBe(1);
+
+    expect(parseMetadataLookupHints({ barcode: "4521329346045" }).mode).toBe("sealed_lookup");
     expect(parseMetadataLookupHints({ cardNumber: "205/165" }).mode).toBe("number_only");
     expect(parseMetadataLookupHints({ cardSet: "SV2a" }).mode).toBe("set_only");
     expect(extractLeadingCardSortNumber("085/165")).toBe(85);
@@ -168,9 +213,7 @@ describe("ocr-recognize-core", () => {
     expect(buildOcrPaginationMeta(25, 3, 10).hasMore).toBe(false);
   });
 
-  it("rejects weak denominator-only set locks on unrelated cards and ranks cross-language exact card higher", () => {
-    // Regression: CGC English slab label for JP m2a #237/193 Team Rocket's Mewtwo ex
-    // must NOT falsely match EN PAL #237/193 Bellibolt ex via shared "ex" suffix or denominator 193.
+  it("rejects weak denominator-only set locks, penalizes multi-year gaps heavily, and locks unnumbered trophy cards", () => {
     expect(scoreCardNameSimilarity("Team Rocket's Mewtwo ex", ["Bellibolt ex"])).toBe(0);
     expect(scoreCardNameSimilarity("Team Rocket's Mewtwo ex", ["Team Rocket's Mewtwo ex"])).toBe(100);
     expect(stripSetNameGenericSuffixes("Mega Dream ex")).toBe("Mega Dream");
@@ -212,11 +255,30 @@ describe("ocr-recognize-core", () => {
     expect(m2aMewtwo.nameScore).toBe(100);
     expect(m2aMewtwo.setScore).toBe(95);
     expect(palBellibolt.nameScore).toBe(0);
-    expect(m2aMewtwo.totalScore).toBeGreaterThan(palBellibolt.totalScore + 100);
+    expect(m2aMewtwo.totalScore).toBeGreaterThan(palBellibolt.totalScore + 120);
+
+    // Unnumbered trophy card year lock guard
+    const wrongYearTrophy = scoreCatalogAlignmentCandidate({
+      queryCardName: "Tropical Wind",
+      queryCardSet: "World Championships Promo",
+      queryYear: "2009",
+      queryLangCode: "EN",
+      numberVariantsUpper: [],
+      candidate: {
+        cardNumber: "PROMO",
+        language: "EN",
+        setCode: "WCS",
+        releaseYear: 2004,
+        cardNames: ["Tropical Wind"],
+        setNames: ["World Championships Promo"],
+      },
+    });
+    expect(wrongYearTrophy.trophyLockedOut).toBe(true);
+    expect(wrongYearTrophy.totalScore).toBeLessThan(80);
   });
 });
 
-describe("buildOcrMarketPriceSnapshot", () => {
+describe("buildOcrMarketPriceSnapshot — P0 Strict Grade & Freshness Redline", () => {
   const sampleRow = {
     raw_nm_hkd: "1280.50",
     psa10_hkd: "3650.00",
@@ -224,32 +286,43 @@ describe("buildOcrMarketPriceSnapshot", () => {
     primary_graded_label: "PSA 10",
     primary_graded_hkd: "3650.00",
     reference_price_hkd: "3650.00",
+    freshness_status: "fresh",
     data_source_mode: "real_owned",
     provenance_label: "SNKRDUNK + eBay",
     as_of_date: "2026-12-10",
     updated_at: "2026-12-10T10:00:00Z",
   };
 
-  it("picks raw price for raw card context while exposing all reference tiers", () => {
+  it("picks raw price ONLY for matched raw card context and never falls back to PSA 10 on referencePriceHKD or matchedPriceHKD", () => {
     const snap = buildOcrMarketPriceSnapshot(sampleRow, { productType: "raw" });
     expect(snap).not.toBeNull();
     expect(snap?.currency).toBe("HKD");
-    expect(snap?.referencePriceHKD).toBe(3650);
+    expect(snap?.referencePriceHKD).toBe(1280.5);
     expect(snap?.rawPriceHKD).toBe(1280.5);
     expect(snap?.psa10PriceHKD).toBe(3650);
     expect(snap?.psa9PriceHKD).toBe(1620);
     expect(snap?.matchedPriceHKD).toBe(1280.5);
     expect(snap?.matchedPriceLabel).toBe("RAW");
-    expect(snap?.asOfDate).toBe("2026-12-10");
+    expect(snap?.verifiedFreshToday).toBe(true);
+
+    // Raw card with no raw_nm_hkd MUST NOT leak PSA 10 into matchedPriceHKD OR referencePriceHKD
+    const rawMissing = buildOcrMarketPriceSnapshot(
+      { ...sampleRow, raw_nm_hkd: null },
+      { productType: "raw" },
+    );
+    expect(rawMissing?.matchedPriceHKD).toBeNull();
+    expect(rawMissing?.referencePriceHKD).toBeNull();
+    expect(rawMissing?.matchedPriceLabel).toBeNull();
   });
 
-  it("picks PSA 10 or PSA 9 price when grading context matches", () => {
+  it("enforces 1-to-1 grade match and refuses PSA 10 fallback on BOTH matchedPriceHKD and referencePriceHKD for CGC 9, uncertain status, or stale prices", () => {
     const psa10 = buildOcrMarketPriceSnapshot(sampleRow, {
       productType: "graded",
       gradingOrg: "PSA",
-      gradingScore: "10",
+      gradingScore: "10 — GEM-MT",
     });
     expect(psa10?.matchedPriceHKD).toBe(3650);
+    expect(psa10?.referencePriceHKD).toBe(3650);
     expect(psa10?.matchedPriceLabel).toBe("PSA 10");
 
     const psa9 = buildOcrMarketPriceSnapshot(sampleRow, {
@@ -258,15 +331,51 @@ describe("buildOcrMarketPriceSnapshot", () => {
       gradingScore: "9",
     });
     expect(psa9?.matchedPriceHKD).toBe(1620);
+    expect(psa9?.referencePriceHKD).toBe(1620);
     expect(psa9?.matchedPriceLabel).toBe("PSA 9");
 
-    const cgc9 = buildOcrMarketPriceSnapshot(sampleRow, {
+    // CGC 9 WITHOUT exactTierPriceHKD MUST return null matchedPriceHKD AND null referencePriceHKD (NEVER PSA 10!)
+    const cgc9Unrecorded = buildOcrMarketPriceSnapshot(sampleRow, {
       productType: "graded",
       gradingOrg: "CGC",
       gradingScore: "9",
     });
-    expect(cgc9?.matchedPriceHKD).toBe(3650);
-    expect(cgc9?.matchedPriceLabel).toBe("PSA 10");
+    expect(cgc9Unrecorded?.matchedPriceHKD).toBeNull();
+    expect(cgc9Unrecorded?.referencePriceHKD).toBeNull();
+    expect(cgc9Unrecorded?.matchedPriceLabel).toBeNull();
+    expect(cgc9Unrecorded?.psa10PriceHKD).toBe(3650);
+    expect(cgc9Unrecorded?.rawPriceHKD).toBe(1280.5);
+
+    // CGC 9 WITH verified exactTierPriceHKD from rollups returns exact CGC 9 price
+    const cgc9Recorded = buildOcrMarketPriceSnapshot(sampleRow, {
+      productType: "graded",
+      gradingOrg: "CGC",
+      gradingScore: "9",
+      exactTierPriceHKD: 980,
+    });
+    expect(cgc9Recorded?.matchedPriceHKD).toBe(980);
+    expect(cgc9Recorded?.referencePriceHKD).toBe(980);
+    expect(cgc9Recorded?.matchedPriceLabel).toBe("CGC 9");
+
+    // Uncertain recognition MUST suppress matchedPriceHKD and referencePriceHKD even for PSA 10
+    const uncertainPsa10 = buildOcrMarketPriceSnapshot(sampleRow, {
+      productType: "graded",
+      gradingOrg: "PSA",
+      gradingScore: "10",
+      recognitionStatus: "uncertain",
+    });
+    expect(uncertainPsa10?.matchedPriceHKD).toBeNull();
+    expect(uncertainPsa10?.referencePriceHKD).toBeNull();
+
+    // Stale (>30d) price summary MUST suppress headline matchedPriceHKD
+    const stalePsa10 = buildOcrMarketPriceSnapshot(
+      { ...sampleRow, freshness_status: "stale" },
+      { productType: "graded", gradingOrg: "PSA", gradingScore: "10" },
+    );
+    expect(stalePsa10?.freshnessStatus).toBe("stale");
+    expect(stalePsa10?.matchedPriceHKD).toBeNull();
+    expect(stalePsa10?.referencePriceHKD).toBeNull();
+    expect(stalePsa10?.verifiedFreshToday).toBe(false);
   });
 
   it("returns null when no positive price data exists", () => {

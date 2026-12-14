@@ -278,9 +278,9 @@ async function main() {
     );
   }
 
-  // Create a single 2x2 visual contact sheet in scratch dir for quick visual inspection
-  const scratchDir =
-    "C:/Users/Lifeye/.gemini/antigravity/brain/517834f1-1c25-4a86-9d77-541efde27be8/scratch";
+  // Create a single 2x2 visual contact sheet in temp/preview dir for quick visual inspection
+  const os = await import("node:os");
+  const scratchDir = process.env.PLACEHOLDER_PREVIEW_DIR || path.join(os.tmpdir(), "artfct-placeholder-preview");
   await fs.mkdir(scratchDir, { recursive: true });
   const tileW = 420;
   const tileH = 420;

@@ -1,0 +1,14 @@
+# Optional Docker Compose override for mounting a local read-only `media_cache` directory
+# into `card-intel-web` (zero OSS egress for local dev / intranet previews).
+# Usage:
+#   CARD_INTEL_HOST_MEDIA_DIR=/abs/path/to/media_cache \
+#   docker compose --env-file deploy/.env.prod \
+#     -f deploy/docker-compose.prod.yml \
+#     -f deploy/docker-compose.local-media.override.yml up -d card-intel-web
+
+services:
+  card-intel-web:
+    environment:
+      CARD_INTEL_LOCAL_MEDIA_DIR: /data/local-media-origin
+    volumes:
+      - "${CARD_INTEL_HOST_MEDIA_DIR:?CARD_INTEL_HOST_MEDIA_DIR must be set when using local-media override}:/data/local-media-origin:ro"

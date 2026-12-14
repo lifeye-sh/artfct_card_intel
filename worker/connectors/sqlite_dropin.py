@@ -16,11 +16,24 @@ from ..alerts import fire_alert, resolve_alerts_by_prefix
 from ..pipeline_ctx import RunAwaitingApproval, RunContext
 from .pop_direct import validate_pop_record
 
-REQUIRED_SQLITE_REL = (
-    Path("01_catalog") / "artfct_catalog.sqlite",
-    Path("02_price_engine") / "artfct_prices.sqlite",
-    Path("03_grading_intel") / "artfct_grading_intel.sqlite",
+REQUIRED_SQLITE_GROUPS: tuple[tuple[str, tuple[Path, ...]], ...] = (
+    (
+        "01_catalog/artfct_catalog[_staging].sqlite",
+        (Path("01_catalog") / "artfct_catalog_staging.sqlite", Path("01_catalog") / "artfct_catalog.sqlite"),
+    ),
+    (
+        "02_price_engine/artfct_prices[_preview].sqlite",
+        (Path("02_price_engine") / "artfct_prices_preview.sqlite", Path("02_price_engine") / "artfct_prices.sqlite"),
+    ),
+    (
+        "03_grading_intel/artfct_grading_intel.sqlite",
+        (Path("03_grading_intel") / "artfct_grading_intel.sqlite",),
+    ),
 )
+
+
+def _missing_required_sqlites(root: Path) -> list[str]:
+    return [label for label, cands in REQUIRED_SQLITE_GROUPS if not any((root / rel).exists() for rel in cands)]
 
 
 def _sha256_file(path: Path) -> str:
@@ -43,15 +56,15 @@ def _resolve_sqlite_dir(raw_path: Path, extract_root: Path) -> Path:
             zf.extractall(extract_dir)
         raw_path = extract_dir
 
-    if all((raw_path / rel).exists() for rel in REQUIRED_SQLITE_REL):
+    if not _missing_required_sqlites(raw_path):
         return raw_path
 
     if raw_path.is_dir():
         for child in raw_path.iterdir():
-            if child.is_dir() and all((child / rel).exists() for rel in REQUIRED_SQLITE_REL):
+            if child.is_dir() and not _missing_required_sqlites(child):
                 return child
 
-    missing = [str(rel) for rel in REQUIRED_SQLITE_REL if not (raw_path / rel).exists()]
+    missing = _missing_required_sqlites(raw_path)
     raise RuntimeError(f"目录缺少必需 SQLite 文件：{', '.join(missing)}")
 
 

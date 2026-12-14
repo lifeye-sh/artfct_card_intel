@@ -19,7 +19,7 @@ from ..pipeline_ctx import RunAwaitingApproval, RunContext
 from ..settings_loader import load_effective_setting
 
 DEFAULT_SLABX_SETS_URL = "https://slabx.xyz/api/sets"
-VALID_GAMES = ("PTCG", "OPCG")
+VALID_GAMES = ("PTCG", "OPCG", "YGO", "LOR", "RFB", "MTG", "WS", "UA")
 VALID_LANGS = ("JP", "EN", "SC", "TC")
 VALID_RELEASE_GROUPS = ("expansion", "deck", "promo", "special")
 LANG_PRIORITY = {"JP": 1, "EN": 1, "TC": 2, "SC": 3}

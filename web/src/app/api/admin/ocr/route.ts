@@ -41,38 +41,42 @@ export async function GET(request: Request) {
                COALESCE(l.provider_model, l.caller_service) AS engine_name,
                l.caller_service,
                l.status,
-               l.matched_canonical_id AS predicted_canonical_id,
-               COALESCE(pc.name_tc, pc.name_jp, pc.name_en, pc.name_sc) AS predicted_card_name,
-               pc.card_number AS predicted_card_number,
-               ps.set_code AS predicted_set_code,
-               COALESCE(ps.set_name_tc, ps.set_name_en, ps.set_name_jp, ps.set_name_primary) AS predicted_set_name,
-               pc.language AS predicted_language,
-               pc.rarity AS predicted_rarity,
-               pc.image_path AS predicted_image_path,
-               pp.reference_price_hkd::float8 AS predicted_reference_price_hkd,
-               pp.raw_nm_hkd::float8 AS predicted_raw_nm_hkd,
-               pp.primary_graded_hkd::float8 AS predicted_graded_hkd,
-               pp.primary_graded_label AS predicted_graded_label,
-               pp.psa10_hkd::float8 AS predicted_psa10_hkd,
-               pp.psa9_hkd::float8 AS predicted_psa9_hkd,
+               COALESCE(l.matched_canonical_id, l.matched_sealed_id) AS predicted_canonical_id,
+               CASE WHEN l.matched_sealed_id IS NOT NULL THEN 'sealed_box' ELSE 'single_card' END AS predicted_product_form,
+               COALESCE(pc.name_tc, pc.name_jp, pc.name_en, pc.name_sc, psp.name_tc, psp.name_jp, psp.name_en, psp.name_sc) AS predicted_card_name,
+               COALESCE(pc.card_number, psp.product_category) AS predicted_card_number,
+               COALESCE(ps.set_code, psp.set_code) AS predicted_set_code,
+               COALESCE(ps.set_name_tc, ps.set_name_en, ps.set_name_jp, ps.set_name_primary, psp.series_era) AS predicted_set_name,
+               COALESCE(pc.language, psp.language) AS predicted_language,
+               COALESCE(pc.rarity, psp.product_category) AS predicted_rarity,
+               COALESCE(pc.image_path, psp.image_path) AS predicted_image_path,
+               CASE WHEN pp.freshness_status = 'fresh' THEN pp.reference_price_hkd::float8 ELSE NULL END AS predicted_reference_price_hkd,
+               CASE WHEN pp.freshness_status = 'fresh' THEN pp.raw_nm_hkd::float8 ELSE NULL END AS predicted_raw_nm_hkd,
+               CASE WHEN pp.freshness_status = 'fresh' THEN pp.primary_graded_hkd::float8 ELSE NULL END AS predicted_graded_hkd,
+               CASE WHEN pp.freshness_status = 'fresh' THEN pp.primary_graded_label ELSE NULL END AS predicted_graded_label,
+               CASE WHEN pp.freshness_status = 'fresh' THEN pp.psa10_hkd::float8 ELSE NULL END AS predicted_psa10_hkd,
+               CASE WHEN pp.freshness_status = 'fresh' THEN pp.psa9_hkd::float8 ELSE NULL END AS predicted_psa9_hkd,
                pp.as_of_date::text AS predicted_price_as_of,
                l.confidence,
                l.fallback_chain_used AS matched_signals_json,
-               l.user_confirmed_id AS human_corrected_canonical_id,
-               COALESCE(cc.name_tc, cc.name_jp, cc.name_en, cc.name_sc) AS corrected_card_name,
-               cc.card_number AS corrected_card_number,
-               cs.set_code AS corrected_set_code,
-               cc.language AS corrected_language,
-               cc.rarity AS corrected_rarity,
-               cc.image_path AS corrected_image_path,
+               COALESCE(l.user_confirmed_id, l.user_confirmed_sealed_id) AS human_corrected_canonical_id,
+               CASE WHEN l.user_confirmed_sealed_id IS NOT NULL THEN 'sealed_box' ELSE 'single_card' END AS corrected_product_form,
+               COALESCE(cc.name_tc, cc.name_jp, cc.name_en, cc.name_sc, csp.name_tc, csp.name_jp, csp.name_en, csp.name_sc) AS corrected_card_name,
+               COALESCE(cc.card_number, csp.product_category) AS corrected_card_number,
+               COALESCE(cs.set_code, csp.set_code) AS corrected_set_code,
+               COALESCE(cc.language, csp.language) AS corrected_language,
+               COALESCE(cc.rarity, csp.product_category) AS corrected_rarity,
+               COALESCE(cc.image_path, csp.image_path) AS corrected_image_path,
                l.latency_ms,
                l.created_at::text
         FROM ocr_ops.ocr_recognition_logs l
         LEFT JOIN catalog.cards pc ON pc.canonical_id = l.matched_canonical_id
         LEFT JOIN catalog.sets ps ON ps.set_id = pc.set_id
+        LEFT JOIN catalog.sealed_products psp ON psp.sealed_canonical_id = l.matched_sealed_id
         LEFT JOIN price_engine.card_price_summary pp ON pp.canonical_id = l.matched_canonical_id
         LEFT JOIN catalog.cards cc ON cc.canonical_id = l.user_confirmed_id
         LEFT JOIN catalog.sets cs ON cs.set_id = cc.set_id
+        LEFT JOIN catalog.sealed_products csp ON csp.sealed_canonical_id = l.user_confirmed_sealed_id
         ${whereSql}
         ORDER BY l.created_at DESC
         LIMIT $${whereParams.length + 1} OFFSET $${whereParams.length + 2}
@@ -178,6 +182,64 @@ export async function PATCH(request: Request) {
 
   try {
     await withTransaction(async (client) => {
+      if (correctedCid.startsWith("ARTFCT-SLD-")) {
+        const sealedRes = await client.query<{ game_code: string; language: string }>(
+          `SELECT game_code, language FROM catalog.sealed_products WHERE sealed_canonical_id = $1`,
+          [correctedCid],
+        );
+        if (sealedRes.rowCount === 0) {
+          throw new Error(`原封卡盒专库不存在 sealed_canonical_id=${correctedCid}`);
+        }
+        const updRes = await client.query(
+          `UPDATE ocr_ops.ocr_recognition_logs
+           SET user_confirmed_sealed_id = $1, user_confirmed_id = NULL
+           WHERE recognition_id = $2::uuid`,
+          [correctedCid, predictionId],
+        );
+        if (updRes.rowCount === 0) {
+          throw new Error(`未找到 OCR 识别记录 recognition_id=${predictionId}`);
+        }
+
+        if (aliasText) {
+          const aliasId = `ARTFCT-SALS-OCR-${Date.now().toString(36).toUpperCase()}`;
+          const aliasNorm = aliasText.toLowerCase().replace(/\s+/g, "");
+          await client.query(
+            `
+            INSERT INTO catalog.sealed_product_aliases (
+              alias_id, sealed_canonical_id, game_code, language,
+              alias_type, alias_text, alias_norm
+            )
+            VALUES ($1, $2, $3, $4, 'OCR_SURFACE', $5, $6)
+            `,
+            [
+              aliasId,
+              correctedCid,
+              sealedRes.rows[0].game_code,
+              sealedRes.rows[0].language,
+              aliasText,
+              aliasNorm,
+            ],
+          );
+          await recordAuditLog(client, {
+            actor: session.sub,
+            action: "create",
+            schemaName: "catalog",
+            tableName: "sealed_product_aliases",
+            recordPk: aliasId,
+            beforeJson: null,
+            afterJson: {
+              alias_id: aliasId,
+              sealed_canonical_id: correctedCid,
+              alias_text: aliasText,
+              alias_type: "OCR_SURFACE",
+            },
+            changedFields: ["alias_text", "sealed_canonical_id"],
+            note: `OCR 原封卡盒人工纠偏回流别名 (${predictionId})`,
+          });
+        }
+        return;
+      }
+
       const cardRes = await client.query<{ game_code: string }>(
         `SELECT game_code FROM catalog.cards WHERE canonical_id = $1`,
         [correctedCid],
@@ -186,7 +248,9 @@ export async function PATCH(request: Request) {
         throw new Error(`主卡库不存在 canonical_id=${correctedCid}`);
       }
       const updRes = await client.query(
-        `UPDATE ocr_ops.ocr_recognition_logs SET user_confirmed_id = $1 WHERE recognition_id = $2::uuid`,
+        `UPDATE ocr_ops.ocr_recognition_logs
+         SET user_confirmed_id = $1, user_confirmed_sealed_id = NULL
+         WHERE recognition_id = $2::uuid`,
         [correctedCid, predictionId],
       );
       if (updRes.rowCount === 0) {

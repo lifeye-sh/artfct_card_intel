@@ -91,6 +91,7 @@ def run_db_qa(
                 ("catalog", "games"),
                 ("catalog", "sets"),
                 ("catalog", "cards"),
+                ("catalog", "sealed_products"),
                 ("catalog", "search_aliases"),
                 ("grading_intel", "grading_agency_standards"),
                 ("price_engine", "card_price_summary"),
@@ -146,6 +147,16 @@ def run_db_qa(
                     SELECT COUNT(*) AS cnt FROM price_engine.owned_external_sales os
                     LEFT JOIN catalog.cards c ON c.canonical_id = os.canonical_id
                     WHERE c.canonical_id IS NULL
+                """,
+                "sealed_contents_without_product": """
+                    SELECT COUNT(*) AS cnt FROM catalog.sealed_box_contents sc
+                    LEFT JOIN catalog.sealed_products sp ON sp.sealed_canonical_id = sc.sealed_canonical_id
+                    WHERE sp.sealed_canonical_id IS NULL
+                """,
+                "sealed_prices_without_product": """
+                    SELECT COUNT(*) AS cnt FROM price_engine.sealed_market_prices sm
+                    LEFT JOIN catalog.sealed_products sp ON sp.sealed_canonical_id = sm.sealed_canonical_id
+                    WHERE sp.sealed_canonical_id IS NULL
                 """,
             }
             orphan_counts: dict[str, int] = {}

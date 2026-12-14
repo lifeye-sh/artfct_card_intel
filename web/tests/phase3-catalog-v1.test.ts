@@ -1,11 +1,14 @@
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import {
+  ALL_EIGHT_GAME_CODES,
   buildV1ImageProxyUrl,
   calculateAgencyGradingEv,
   extractCharacterBaseName,
+  gameCodeToBrandLabel,
   mapReleaseGroupToUiCategory,
   matchesCharacterBoundary,
+  normalizeGameCodeInput,
   orderCatalogSets,
   pickLocalizedCardName,
   rankAndDedupeRelatedCards,
@@ -13,6 +16,20 @@ import {
 } from "@/lib/catalog-v1-core";
 
 describe("Phase 3 catalog-v1-core rules", () => {
+  it("supports all 8 canonical TCG brands in normalization and display labels", () => {
+    expect(ALL_EIGHT_GAME_CODES).toEqual(["PTCG", "OPCG", "YGO", "LOR", "RFB", "MTG", "WS", "UA"]);
+    expect(normalizeGameCodeInput("Disney Lorcana")).toBe("LOR");
+    expect(normalizeGameCodeInput("符文戰場")).toBe("RFB");
+    expect(normalizeGameCodeInput("Magic: The Gathering")).toBe("MTG");
+    expect(normalizeGameCodeInput("黑白雙翼")).toBe("WS");
+    expect(normalizeGameCodeInput("Union Arena")).toBe("UA");
+    expect(gameCodeToBrandLabel("LOR")).toBe("迪士尼洛卡納");
+    expect(gameCodeToBrandLabel("RFB")).toBe("符文戰場");
+    expect(gameCodeToBrandLabel("MTG")).toBe("魔法風雲會");
+    expect(gameCodeToBrandLabel("WS")).toBe("黑白雙翼");
+    expect(gameCodeToBrandLabel("UA")).toBe("Union Arena");
+  });
+
   it("maps 4-value DB release_group into App v2 3-category UI taxonomy", () => {
     expect(mapReleaseGroupToUiCategory("expansion")).toBe("expansion");
     expect(mapReleaseGroupToUiCategory("special")).toBe("expansion");
@@ -60,8 +77,12 @@ describe("Phase 3 catalog-v1-core rules", () => {
     expect(ordered.map((s) => s.id)).toEqual(["FLAG", "REG", "EMPTY"]);
   });
 
-  it("sanitizes OSS relative media paths strictly", () => {
+  it("sanitizes OSS and local relative media paths strictly (including sealed & pack_covers)", () => {
     expect(sanitizeMediaRelativePath("sets/ptcg/jp/sv2a.webp")).toBe("sets/ptcg/jp/sv2a.webp");
+    expect(sanitizeMediaRelativePath("sealed/ptcg/jp/ARTFCT-SLD-PTCG-JP-STAMP-BOX.webp")).toBe(
+      "sealed/ptcg/jp/ARTFCT-SLD-PTCG-JP-STAMP-BOX.webp",
+    );
+    expect(sanitizeMediaRelativePath("pack_covers/ptcg/jp/sv2a.webp")).toBe("pack_covers/ptcg/jp/sv2a.webp");
     expect(sanitizeMediaRelativePath("/cards/opcg/en/OP05/CID.webp")).toBe("cards/opcg/en/OP05/CID.webp");
     expect(buildV1ImageProxyUrl("sets/ptcg/jp/sv2a.webp")).toBe(
       "/api/v1/image?path=sets%2Fptcg%2Fjp%2Fsv2a.webp",
@@ -72,7 +93,7 @@ describe("Phase 3 catalog-v1-core rules", () => {
     expect(sanitizeMediaRelativePath("public/secret.png")).toBeNull();
   });
 
-  it("picks localized display names cleanly per preview locale", () => {
+  it("picks localized display names cleanly per preview locale and blocks placeholder TC titles", () => {
     const names = {
       nameTc: "皮卡丘",
       nameSc: "皮卡丘SC",
@@ -83,6 +104,12 @@ describe("Phase 3 catalog-v1-core rules", () => {
     expect(pickLocalizedCardName(names, "zh-CN")).toBe("皮卡丘SC");
     expect(pickLocalizedCardName(names, "ja")).toBe("ピカチュウ");
     expect(pickLocalizedCardName(names, "en")).toBe("Pikachu");
+    expect(
+      pickLocalizedCardName(
+        { nameTc: "寶可夢系列 (ADV1) 擴充包原盒", nameJp: "第1弾 拡張パック", nameEn: "ADV Expansion Pack" },
+        "zh-HK",
+      ),
+    ).toBe("第1弾 拡張パック");
   });
 
   it("computes HK grading EV with advisory_only strictly locked to true", () => {
@@ -176,7 +203,6 @@ describe("Phase 3 catalog-v1-core rules", () => {
       8,
       true,
     );
-    // Strictly ordered by market price descending (referencePriceHKD), then deduped by setId|cardNumber
     expect(ranked.map((r) => r.canonicalId)).toEqual(["NO_IMG_HIGH", "IMG_DUP_HIGH"]);
   });
 

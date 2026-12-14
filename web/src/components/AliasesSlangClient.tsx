@@ -243,8 +243,9 @@ export function AliasesSlangClient() {
           <div className="grid grid-cols-2 gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-xs md:grid-cols-6">
             <input value={newSlang.slangId} onChange={(e) => setNewSlang((s) => ({ ...s, slangId: e.target.value }))} placeholder="ID (如 ptcg-new-pika)" className="rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 py-1.5" />
             <select value={newSlang.gameCode} onChange={(e) => setNewSlang((s) => ({ ...s, gameCode: e.target.value }))} className="rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 py-1.5">
-              <option value="PTCG">PTCG</option>
-              <option value="OPCG">OPCG</option>
+              {["PTCG", "OPCG", "YGO", "LOR", "RFB", "MTG", "WS", "UA"].map((g) => (
+                <option key={g} value={g}>{g}</option>
+              ))}
             </select>
             <input value={newSlang.canonicalName} onChange={(e) => setNewSlang((s) => ({ ...s, canonicalName: e.target.value }))} placeholder="标准英文/官方名" className="rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 py-1.5" />
             <input value={newSlang.termsCsv} onChange={(e) => setNewSlang((s) => ({ ...s, termsCsv: e.target.value }))} placeholder="俗称词（逗号分隔）" className="rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 py-1.5" />
@@ -354,8 +355,9 @@ export function AliasesSlangClient() {
               <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
                 <input value={promoteForm.slangId} onChange={(e) => setPromoteForm((f) => ({ ...f, slangId: e.target.value }))} placeholder="slang_id" className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5" />
                 <select value={promoteForm.gameCode} onChange={(e) => setPromoteForm((f) => ({ ...f, gameCode: e.target.value }))} className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5">
-                  <option value="PTCG">PTCG</option>
-                  <option value="OPCG">OPCG</option>
+                  {["PTCG", "OPCG", "YGO", "LOR", "RFB", "MTG", "WS", "UA"].map((g) => (
+                    <option key={g} value={g}>{g}</option>
+                  ))}
                 </select>
                 <input value={promoteForm.canonicalName} onChange={(e) => setPromoteForm((f) => ({ ...f, canonicalName: e.target.value }))} placeholder="目标官方卡名" className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5" />
                 <input value={promoteForm.canonicalIdsCsv} onChange={(e) => setPromoteForm((f) => ({ ...f, canonicalIdsCsv: e.target.value }))} placeholder="绑定 canonical_id（逗号分隔）" className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1.5" />

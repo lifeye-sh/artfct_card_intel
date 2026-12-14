@@ -20,10 +20,25 @@ export function getMigrationsDirPath(): string {
   return path.join(getCardIntelServiceRoot(), "migrations");
 }
 
-const REQUIRED_DB_REL_PATHS = [
-  path.join("01_catalog", "artfct_catalog.sqlite"),
-  path.join("02_price_engine", "artfct_prices.sqlite"),
-  path.join("03_grading_intel", "artfct_grading_intel.sqlite"),
+const REQUIRED_DB_GROUPS: ReadonlyArray<{ label: string; candidates: readonly string[] }> = [
+  {
+    label: "01_catalog/artfct_catalog[_staging].sqlite",
+    candidates: [
+      path.join("01_catalog", "artfct_catalog_staging.sqlite"),
+      path.join("01_catalog", "artfct_catalog.sqlite"),
+    ],
+  },
+  {
+    label: "02_price_engine/artfct_prices[_preview].sqlite",
+    candidates: [
+      path.join("02_price_engine", "artfct_prices_preview.sqlite"),
+      path.join("02_price_engine", "artfct_prices.sqlite"),
+    ],
+  },
+  {
+    label: "03_grading_intel/artfct_grading_intel.sqlite",
+    candidates: [path.join("03_grading_intel", "artfct_grading_intel.sqlite")],
+  },
 ];
 
 export function validateHandoffDataDir(rawDir: string): {
@@ -33,7 +48,9 @@ export function validateHandoffDataDir(rawDir: string): {
 } {
   const candidate = path.resolve(rawDir.trim());
   const checkDir = (dir: string): string[] =>
-    REQUIRED_DB_REL_PATHS.filter((rel) => !fs.existsSync(path.join(dir, rel)));
+    REQUIRED_DB_GROUPS.filter((g) => !g.candidates.some((rel) => fs.existsSync(path.join(dir, rel)))).map(
+      (g) => g.label,
+    );
 
   const directMissing = checkDir(candidate);
   if (directMissing.length === 0) {

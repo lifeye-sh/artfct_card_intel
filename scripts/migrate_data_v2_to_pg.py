@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 """
-ARTFCT Card Intelligence (data_v2) -> PostgreSQL 18 Streaming & Incremental Migration Tool.
+ARTFCT Card Intelligence (data_v2 + 04_sealed_catalog + 8-brand) -> PostgreSQL 18 Streaming & Incremental Migration Tool.
 
 Features:
-  - Read-only inspection of all 3 SQLite DBs (`01_catalog`, `02_price_engine`, `03_grading_intel`)
-    while ignoring WAL shared-memory `*-shm` leftovers.
-  - Safe `--mode dry-run` (default) that performs full pre-flight validation, 0-orphan cross-DB
-    integrity checks, anti-zero POP checks, deterministic `sets.release_group` & `flagship_priority`
-    derivation, `release_manifest.json` taxonomy parsing, `community_slang.json` validation,
-    and live Aliyun OSS `media_cache/sets/` matching without modifying any database.
-  - High-speed `--mode apply` using `psycopg` v3 `COPY ... FROM STDIN` (~2.35M rows), ordered
-    multi-file migrations (`migrations/*.sql`), `card_price_summary` materialization, 7-agency
-    HK grading fee seed, sequence sync, and an automatic 10-point post-import QA gate.
-  - Incremental modes (`--mode incremental-preview` and `--mode incremental-apply`) with
-    database-enforced field-level protection (`admin_ops.manual_overrides`), pre-apply diff
-    summaries, optional `--force-override-locked`, and live `admin_ops.import_jobs` progress hooks.
+  - Read-only inspection of all 3 core SQLite DBs (`01_catalog`, `02_price_engine`, `03_grading_intel`)
+    plus optional 4th Sealed Box DB (`04_sealed_catalog/artfct_sealed_catalog.sqlite`) across all 8 TCG brands
+    (`PTCG, OPCG, YGO, LOR, RFB, MTG, WS, UA`).
+  - Safe `--mode dry-run` (default) performing pre-flight validation, 0-orphan cross-DB integrity checks,
+    anti-zero POP checks, deterministic `sets.release_group` & `flagship_priority` derivation,
+    quarantined physical pack/3D-box/sealed-catalog set cover resolution (`--media-dir` or OSS),
+    cross-lingual `zh-HK` (`name_tc`) auto-backfill counting, and `community_slang.json` validation.
+  - High-speed `--mode apply` using `psycopg` v3 `COPY ... FROM STDIN`, ordered multi-file migrations
+    (`migrations/*.sql`), 3-Tier Price Trust `card_price_summary` materialization, 7-agency HK grading fee
+    seed, sequence sync, and automatic post-import QA gates.
+  - Incremental modes (`--mode incremental-preview` and `--mode incremental-apply`) with field-level
+    override protection (`admin_ops.manual_overrides`).
   - Strictly redacts all credentials and connection strings in logs and reports.
 """
 
@@ -28,6 +28,7 @@ import json
 import os
 import re
 import sqlite3
+import struct
 import subprocess
 import sys
 import time
@@ -36,7 +37,7 @@ import urllib.request
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Iterable, Sequence
 
 # ----------------------------------------------------------------------------
 # Constants & Table Specs
@@ -46,11 +47,24 @@ SERVICE_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MIGRATIONS_DIR = SERVICE_ROOT / "migrations"
 DEFAULT_DDL_PATH = DEFAULT_MIGRATIONS_DIR / "0001_card_intel_v2_baseline.sql"
 
+ALL_EIGHT_CANONICAL_GAMES: tuple[tuple[str, str], ...] = (
+    ("PTCG", "Pokemon TCG"),
+    ("OPCG", "One Piece Card Game"),
+    ("YGO", "Yu-Gi-Oh! OCG/TCG"),
+    ("LOR", "Disney Lorcana"),
+    ("RFB", "Riftbound"),
+    ("MTG", "Magic: The Gathering"),
+    ("WS", "Weiss Schwarz"),
+    ("UA", "Union Arena"),
+)
+
 FLAGSHIP_SET_PRIORITY: dict[str, int] = {
     "SV2A": 100,
     "SV8A": 90,
     "SV4A": 80,
     "S6A": 70,
+    "M6A": 68,
+    "M2A": 65,
     "OP-05": 60,
     "OP05": 60,
     "OP-09": 50,
@@ -59,7 +73,36 @@ FLAGSHIP_SET_PRIORITY: dict[str, int] = {
     "OP01": 40,
 }
 
-# 7-agency Hong Kong baseline grading EV fee schedules (aligned with 04.5_Grading_Intel_and_Pregrade_Spec.md)
+# Verified bad / card-back / ad-banner / wrong-set duplicate set media files to quarantine permanently
+QUARANTINED_SET_MEDIA_RELPATHS: frozenset[str] = frozenset({
+    "sets/ptcg/tc/s-p.webp",
+    "sets/ptcg/tc/smp-t.webp",
+    "sets/ptcg/tc/sp-t.webp",
+    "sets/ptcg/tc/sv-p.webp",
+    "sets/ptcg/tc/svp-a.webp",
+    "sets/ptcg/jp/m2a.webp",
+    "sets/ptcg/jp/scrap14.webp",
+    "sets/ptcg/jp/champroad.webp",
+    "sets/ptcg/jp/svam.webp",
+    "sets/ptcg/en/rum.webp",
+    "sets/ptcg/en/hif-2.webp",
+    "sets/ptcg/en/si-en.webp",
+    "sets/ptcg/en/swsh09tg.webp",
+    "sets/ptcg/en/svp.webp",
+    "sets/ptcg/en/sve.webp",
+    "sets/ptcg/en/mee.webp",
+    "sets/ptcg/en/mep.webp",
+    "sets/opcg/jp/op17.webp",
+    "sets/opcg/jp/op-pr.webp",
+})
+
+_AD_BANNER_FILENAME_RE = re.compile(r"_(?:pre|re|ann)\.(?:webp|png|jpg|jpeg)$", re.IGNORECASE)
+_PROMO_UMBRELLA_SET_RE = re.compile(
+    r"^(?:SV-?P|S-?P|SM-?P|XY-?P|BW-?P|DP-?P|L-?P|PCG-?P|ADV-?P|P-?PROMO|PROMO|OP-?PR|OP-?LTD|SWSHP|SMP|SVP|MEP)$",
+    re.IGNORECASE,
+)
+_PLACEHOLDER_TC_RE = re.compile(r"(?:寶可夢|宝可梦)系列\s*\(|官方構築牌組\s*\(")
+
 DEFAULT_AGENCY_FEE_SCHEDULES: tuple[tuple[Any, ...], ...] = (
     ("PSA", "185.00", "65.00", "[]", "0.00", "45–65 日", False, "HK partner submission baseline (~HK$250 total)"),
     ("BGS", "220.00", "65.00", "[]", "0.00", "45–60 日", False, "HK partner submission baseline (~HK$285 total)"),
@@ -70,20 +113,17 @@ DEFAULT_AGENCY_FEE_SCHEDULES: tuple[tuple[Any, ...], ...] = (
     ("GEA", "110.00", "50.00", "[]", "0.00", "20–35 日", True, "Estimated HK baseline (~HK$160 total); calibrate with live partner quote"),
 )
 
-# PG-only extension columns that should never be overwritten with NULL by incremental SQLite imports
 PRESERVE_IF_INCOMING_NULL_COLS: dict[str, frozenset[str]] = {
     "catalog.sets": frozenset({"cover_image_path", "cover_type", "symbol_image_path"}),
-    "catalog.cards": frozenset({"card_type"}),
+    "catalog.cards": frozenset({"card_type", "name_tc"}),
     "grading_intel.card_population_snapshots": frozenset({"grades_json"}),
 }
 
-# Columns whose non-zero existing admin values should not be zeroed by incremental SQLite defaults
 PRESERVE_IF_INCOMING_ZERO_COLS: dict[str, frozenset[str]] = {
     "catalog.sets": frozenset({"flagship_priority"}),
 }
 
 DEFAULT_FX_RATES_TO_HKD: dict[str, tuple[str, str]] = {
-    # (rate_to_hkd, source_code) — baseline seed for initial bootstrap; replace with live FX cron.
     "HKD": ("1.000000", "bootstrap_seed"),
     "USD": ("7.800000", "bootstrap_seed"),
     "JPY": ("0.052000", "bootstrap_seed"),
@@ -111,7 +151,7 @@ IDENTITY_TABLES: list[tuple[str, str]] = [
 
 @dataclass(frozen=True)
 class TableCopySpec:
-    db_key: str  # "catalog" | "price_engine" | "grading_intel"
+    db_key: str  # "catalog" | "price_engine" | "grading_intel" | "sealed_catalog"
     sqlite_table: str
     pg_table: str
     pg_columns: tuple[str, ...]
@@ -137,7 +177,6 @@ TABLE_COPY_SPECS: tuple[TableCopySpec, ...] = (
         pg_columns=("rarity_id", "game_code", "rarity_code", "rarity_name_tc", "rarity_name_en", "display_order"),
         sqlite_select="SELECT rarity_id, game_code, rarity_code, rarity_name_tc, rarity_name_en, display_order FROM rarities",
     ),
-    # `catalog.sets` is transformed dynamically to inject `release_group`, `cover_image_path`, `cover_type`, `flagship_priority`
     TableCopySpec(
         db_key="catalog",
         sqlite_table="sets",
@@ -467,25 +506,116 @@ TABLE_COPY_SPECS: tuple[TableCopySpec, ...] = (
     ),
 )
 
+SEALED_TABLE_COPY_SPECS: tuple[TableCopySpec, ...] = (
+    TableCopySpec(
+        db_key="sealed_catalog",
+        sqlite_table="sealed_products",
+        pg_table="catalog.sealed_products",
+        pg_columns=(
+            "sealed_canonical_id", "game_code", "language", "product_category",
+            "set_id", "set_code", "series_era", "name_jp", "name_en", "name_sc",
+            "name_tc", "release_date", "release_year", "msrp_currency", "msrp_amount",
+            "packs_count", "promo_cards_count", "shrink_wrap_standard", "image_path",
+            "ocr_visual_tokens_json", "catalog_origin", "updated_at",
+        ),
+        sqlite_select=(
+            "SELECT sealed_canonical_id, game_code, language, product_category, "
+            "set_id, set_code, series_era, name_jp, name_en, name_sc, "
+            "name_tc, release_date, release_year, msrp_currency, msrp_amount, "
+            "packs_count, promo_cards_count, shrink_wrap_standard, image_path, "
+            "ocr_visual_tokens_json, catalog_origin, updated_at FROM sealed_products"
+        ),
+        empty_to_null_cols=("set_id", "name_jp", "release_date", "msrp_currency", "image_path"),
+    ),
+    TableCopySpec(
+        db_key="sealed_catalog",
+        sqlite_table="sealed_box_contents",
+        pg_table="catalog.sealed_box_contents",
+        pg_columns=(
+            "content_id", "sealed_canonical_id", "slot_type", "card_canonical_id",
+            "card_number_hint", "item_label_tc", "item_label_sc", "item_label_en",
+            "item_label_jp", "quantity",
+        ),
+        sqlite_select=(
+            "SELECT content_id, sealed_canonical_id, slot_type, card_canonical_id, "
+            "card_number_hint, item_label_tc, item_label_sc, item_label_en, "
+            "item_label_jp, quantity FROM sealed_box_contents"
+        ),
+        empty_to_null_cols=("card_canonical_id", "card_number_hint", "item_label_jp"),
+    ),
+    TableCopySpec(
+        db_key="sealed_catalog",
+        sqlite_table="sealed_product_aliases",
+        pg_table="catalog.sealed_product_aliases",
+        pg_columns=(
+            "alias_id", "sealed_canonical_id", "game_code", "language",
+            "alias_type", "alias_text", "alias_norm",
+        ),
+        sqlite_select=(
+            "SELECT alias_id, sealed_canonical_id, game_code, language, "
+            "alias_type, alias_text, alias_norm FROM sealed_product_aliases"
+        ),
+    ),
+    TableCopySpec(
+        db_key="sealed_catalog",
+        sqlite_table="sealed_barcodes",
+        pg_table="catalog.sealed_barcodes",
+        pg_columns=(
+            "barcode", "symbology", "sealed_canonical_id", "verification_tier", "updated_at",
+        ),
+        sqlite_select=(
+            "SELECT barcode, symbology, sealed_canonical_id, verification_tier, updated_at "
+            "FROM sealed_barcodes"
+        ),
+    ),
+    TableCopySpec(
+        db_key="sealed_catalog",
+        sqlite_table="sealed_market_prices",
+        pg_table="price_engine.sealed_market_prices",
+        pg_columns=(
+            "price_id", "sealed_canonical_id", "price_date", "currency",
+            "market_price_usd", "low_30d_usd", "high_30d_usd",
+            "history_points_count", "source_track", "updated_at",
+        ),
+        sqlite_select=(
+            "SELECT price_id, sealed_canonical_id, price_date, currency, "
+            "market_price_usd, low_30d_usd, high_30d_usd, "
+            "history_points_count, source_track, updated_at FROM sealed_market_prices"
+        ),
+    ),
+)
+
 
 # ----------------------------------------------------------------------------
 # Pure Transformation Helpers (Unit-Tested)
 # ----------------------------------------------------------------------------
 
-_OPCG_DECK_RE = re.compile(r"^(?:ST|SD)[-_]?\d+", re.IGNORECASE)
+_OPCG_DECK_RE = re.compile(r"^(?:ST|SD|FS)[-_]?\d+", re.IGNORECASE)
 _OPCG_SPECIAL_RE = re.compile(r"^(?:EB|PRB|LT)[-_]?\d+", re.IGNORECASE)
 _OPCG_PROMO_RE = re.compile(r"(?:^P(?:[-_]|\d|$)|PROMO|^OP[-_]?(?:PR|LTD|DD|RP)|ANN|CS\d|CHAMPION)", re.IGNORECASE)
 
 _PTCG_PROMO_RE = re.compile(
-    r"(?:PROMO|^SVP$|^SWSHP$|^SMP$|^XYP$|^BWP$|^HSP$|^DPP$|^NP$|^MEP$|[-_]P$|^P[-_]|^POP\d|^WCS|^MCD|^PRIZE|GYM)",
+    r"(?:PROMO|^SVP$|^SWSHP$|^SMP$|^XYP$|^BWP$|^HSP$|^DPP$|^NP$|^MEP$|^SVE$|^MEE$|[-_]P$|^P[-_]|^POP\d|^MCD|^PRIZE|GYM)",
     re.IGNORECASE,
 )
 _PTCG_DECK_RE = re.compile(
-    r"(?:STARTER|DECK|BUILD|BATTLE\s*ACADEMY|^BA\d|^VSD|^SVD|^SVF|^SVM|^SVK|^SVA[MW]|^SVHK|^SVJL|^SI$|^SD$|^SF$|^SH$|^SK$|^SL$|^SP$|構築|起始)",
+    r"(?:STARTER|DECK|BUILD|BATTLE\s*ACADEMY|TRAINER\s*BOX|CLASSIC|"
+    r"^CLF$|^CLL$|^CLV$|^SVB$|^SGG$|^S8A-G$|^WCS23$|^BGS$|^BEGINNING-SET$|^TTBB|^CS4\.1C$|^CS[OJI]C$|^CSZC$|^CSMP|"
+    r"^BA\d|^VSD|^SVD|^SVF|^SVG|^SVM|^SVK|^SVI$|^SVC$|^SVEL|^SVEM|^SVA[LMW]|^SVH[KM]|^SVJ[LP]|^SVLN|"
+    r"^MB[DG]$|^MC$|^MP1$|^SI$|^SD$|^SF$|^SH$|^SK$|^SL$|^SP$|構築|起始|牌組|卡組|收藏箱|禮盒)",
     re.IGNORECASE,
 )
 _PTCG_SPECIAL_RE = re.compile(
-    r"(?:^SV\d+A$|^S\d+[AB]$|^SM\d+[AB+]$|^SV\d+\.5$|151|CEL25|^CLB$|^SHF$|^PAF$|^PRE$|^SFA$|^CRZ$|^CP\d|HIGH\s*CLASS|ANNIVERSARY|CLASSIC|SPECIAL|COLLECTION)",
+    r"(?:^SV\d+A$|^S\d+[AB]$|^SM\d+[AB+]$|^SV\d+\.5$|^M\d+A$|151|CEL25|^CLB$|^SHF$|^PAF$|^PRE$|^SFA$|^CRZ$|^CP\d|HIGH\s*CLASS|ANNIVERSARY|SPECIAL|COLLECTION)",
+    re.IGNORECASE,
+)
+
+_OTHER_BRAND_DECK_RE = re.compile(
+    r"(?:^(?:SD|ST|TTD|TD|STR|SFD)[-_]?\d*|STARTER|STRUCTURE|TACTICAL|TRIAL\s*DECK|COMMANDER\s*DECK|構築|起始|牌組)",
+    re.IGNORECASE,
+)
+_OTHER_BRAND_PROMO_RE = re.compile(
+    r"(?:PROMO|^PR$|[-_]PR$|TOURNAMENT|CHAMPION|特典|紀念)",
     re.IGNORECASE,
 )
 
@@ -496,7 +626,7 @@ def derive_release_group(
     series_era: str | None,
     set_name_primary: str | None = None,
 ) -> str:
-    """Deterministically classifies a set into `expansion` | `deck` | `promo` | `special`."""
+    """Deterministically classifies a set into `expansion` | `deck` | `promo` | `special` across all 8 brands."""
     game = (game_code or "").strip().upper()
     code = (set_code or "").strip()
     era = (series_era or "").strip()
@@ -513,7 +643,14 @@ def derive_release_group(
             return "promo"
         return "expansion"
 
-    # Default / PTCG rules
+    if game in ("YGO", "LOR", "RFB", "MTG", "WS", "UA"):
+        if _OTHER_BRAND_PROMO_RE.search(code) or _OTHER_BRAND_PROMO_RE.search(name):
+            return "promo"
+        if _OTHER_BRAND_DECK_RE.search(code) or _OTHER_BRAND_DECK_RE.search(name):
+            return "deck"
+        return "expansion"
+
+    # PTCG rules (note: Deck/Box check before Special so Classic CLF/CLL/CLV & Trainer Box svB go to `deck`)
     if _PTCG_PROMO_RE.search(code) or "promo" in name.lower():
         return "promo"
     if _PTCG_DECK_RE.search(code) or _PTCG_DECK_RE.search(name):
@@ -532,6 +669,211 @@ def derive_flagship_priority(set_code: str | None) -> int:
         return FLAGSHIP_SET_PRIORITY[upper]
     alnum = re.sub(r"[^A-Z0-9]", "", upper)
     return FLAGSHIP_SET_PRIORITY.get(alnum, 0)
+
+
+def read_image_dims_fast(file_path: Path) -> tuple[int, int] | None:
+    """Fast header-only PNG / WebP / JPEG dimension inspector."""
+    try:
+        buf = file_path.read_bytes()[:64]
+        if len(buf) < 30:
+            return None
+        if buf[:4] == b"\x89PNG":
+            w, h = struct.unpack(">II", buf[16:24])
+            return (w, h) if w > 0 and h > 0 else None
+        if buf[:4] == b"RIFF" and buf[8:12] == b"WEBP":
+            chunk = buf[12:16]
+            if chunk == b"VP8 ":
+                w = struct.unpack("<H", buf[26:28])[0] & 0x3FFF
+                h = struct.unpack("<H", buf[28:30])[0] & 0x3FFF
+                return (w, h) if w > 0 and h > 0 else None
+            if chunk == b"VP8L":
+                bits = struct.unpack("<I", buf[21:25])[0]
+                w = (bits & 0x3FFF) + 1
+                h = ((bits >> 14) & 0x3FFF) + 1
+                return (w, h) if w > 0 and h > 0 else None
+            if chunk == b"VP8X":
+                w = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16))
+                h = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16))
+                return (w, h) if w > 0 and h > 0 else None
+        full = file_path.read_bytes()[:65536]
+        if len(full) > 4 and full[0] == 0xFF and full[1] == 0xD8:
+            offset = 2
+            while offset + 9 < len(full):
+                if full[offset] != 0xFF:
+                    offset += 1
+                    continue
+                marker = full[offset + 1]
+                if marker in (0xC0, 0xC1, 0xC2, 0xC3):
+                    h, w = struct.unpack(">HH", full[offset + 5 : offset + 9])
+                    return (w, h) if w > 0 and h > 0 else None
+                if marker in (0xD8, 0xD9):
+                    offset += 2
+                    continue
+                seg_len = struct.unpack(">H", buf[offset + 2 : offset + 4] if offset + 4 <= len(buf) else full[offset + 2 : offset + 4])[0]
+                if seg_len < 2:
+                    break
+                offset += 2 + seg_len
+    except Exception:
+        return None
+    return None
+
+
+def is_valid_physical_set_cover_file(file_path: Path, rel_path: str) -> bool:
+    """Blocks text logos (`ratio > 2.10` or `<240px`), 53,642-byte card backs, ad banners, and quarantined duplicates."""
+    norm_rel = rel_path.strip().lstrip("/").lower()
+    if norm_rel in QUARANTINED_SET_MEDIA_RELPATHS:
+        return False
+    if _AD_BANNER_FILENAME_RE.search(file_path.name):
+        return False
+    try:
+        st = file_path.stat()
+    except OSError:
+        return False
+    if st.st_size < 512 or st.st_size == 53642:
+        return False
+    dims = read_image_dims_fast(file_path)
+    if not dims:
+        return False
+    w, h = dims
+    if w < 240 or h < 240:
+        return False
+    return (w / h) <= 2.10
+
+
+def build_local_media_set_cover_map(
+    media_dir: Path,
+    sets_rows: Sequence[tuple[Any, ...]],
+    sealed_conn: sqlite3.Connection | None = None,
+) -> tuple[dict[str, str], dict[str, int]]:
+    """
+    Resolves verified physical pack / 3D-box covers from local `media_cache/{sets,pack_covers}`
+    and bridges missing sets from `04_sealed_catalog` (`sealed/...`) without single-card fallbacks.
+    """
+    exact_map: dict[tuple[str, str, str], str] = {}
+    norm_map: dict[tuple[str, str, str], str] = {}
+    valid_files = 0
+    quarantined_files = 0
+
+    for root_sub in ("sets", "pack_covers"):
+        sub_dir = media_dir / root_sub
+        if not sub_dir.is_dir():
+            continue
+        for fp in sorted(sub_dir.rglob("*")):
+            if not fp.is_file() or fp.suffix.lower() not in (".webp", ".png", ".jpg", ".jpeg"):
+                continue
+            rel = fp.relative_to(media_dir).as_posix()
+            parts = rel.split("/")
+            if len(parts) != 4:
+                continue
+            if not is_valid_physical_set_cover_file(fp, rel):
+                quarantined_files += 1
+                continue
+            valid_files += 1
+            _, game, lang, filename = parts
+            stem = os.path.splitext(filename)[0].lower()
+            if not stem:
+                continue
+            g_up, l_up = game.upper(), lang.upper()
+            exact_map.setdefault((g_up, l_up, stem), rel)
+            alnum = re.sub(r"[^a-z0-9]", "", stem)
+            if alnum:
+                norm_map.setdefault((g_up, l_up, alnum), rel)
+
+    # Bridge verified physical box covers from 04_sealed_catalog when available
+    sealed_by_set_id: dict[str, str] = {}
+    sealed_by_code: dict[tuple[str, str, str], str] = {}
+    if sealed_conn is not None:
+        cat_rank = {"BOOSTER_BOX": 1, "DECK_GIFT_SET": 2, "ETB_UPC": 3, "SPECIAL_BOX": 4, "BLISTER_COLLECTION": 5}
+        rows = sealed_conn.execute(
+            """
+            SELECT game_code, language, set_id, set_code, product_category, image_path
+            FROM sealed_products
+            WHERE image_path IS NOT NULL AND TRIM(image_path) != ''
+            """
+        ).fetchall()
+        rows_sorted = sorted(rows, key=lambda r: cat_rank.get(str(r[4] or ""), 9))
+        for g, l, sid, scode, _pcat, img_rel in rows_sorted:
+            rel_clean = str(img_rel).strip().lstrip("/")
+            if not rel_clean.startswith("sealed/"):
+                continue
+            fp = media_dir / rel_clean
+            if not fp.is_file():
+                continue
+            scode_str = str(scode or "").strip()
+            if _PROMO_UMBRELLA_SET_RE.match(scode_str):
+                continue
+            if sid and str(sid).strip():
+                sealed_by_set_id.setdefault(str(sid).strip(), rel_clean)
+            if scode_str:
+                g_up, l_up = str(g).upper(), str(l).upper()
+                sealed_by_code.setdefault((g_up, l_up, scode_str.upper()), rel_clean)
+                alnum = re.sub(r"[^A-Z0-9]", "", scode_str.upper())
+                if alnum:
+                    sealed_by_code.setdefault((g_up, l_up, alnum), rel_clean)
+
+    cover_map: dict[str, str] = {}
+    bridged_from_sealed = 0
+    for row in sets_rows:
+        set_id, g, l, sc = str(row[0]), str(row[1]), str(row[2]), str(row[3] or "")
+        matched = match_set_cover_path(g, l, set_id, sc, exact_map, norm_map)
+        if matched:
+            cover_map[set_id] = matched
+            continue
+        if not _PROMO_UMBRELLA_SET_RE.match(sc.strip()):
+            alnum_up = re.sub(r"[^A-Z0-9]", "", sc.strip().upper())
+            bridged = (
+                sealed_by_set_id.get(set_id)
+                or sealed_by_code.get((g.upper(), l.upper(), sc.strip().upper()))
+                or (sealed_by_code.get((g.upper(), l.upper(), alnum_up)) if alnum_up else None)
+            )
+            if bridged:
+                cover_map[set_id] = bridged
+                bridged_from_sealed += 1
+
+    stats = {
+        "valid_physical_files": valid_files,
+        "quarantined_or_logo_files_blocked": quarantined_files,
+        "matched_sets_total": len(cover_map),
+        "bridged_from_sealed_catalog": bridged_from_sealed,
+    }
+    return cover_map, stats
+
+
+def build_cross_lingual_card_tc_map(
+    catalog_conn: sqlite3.Connection,
+) -> tuple[dict[str, str], dict[tuple[str, str], str], dict[tuple[str, str], str]]:
+    """
+    Builds exact cross-lingual `zh-HK` (`name_tc`) lookup maps from existing TC/HK cards:
+      - by_concept[concept_id] -> name_tc
+      - by_game_en[(game_code, lower_name_en)] -> name_tc
+      - by_game_jp[(game_code, name_jp)] -> name_tc
+    """
+    by_concept: dict[str, str] = {}
+    by_game_en: dict[tuple[str, str], str] = {}
+    by_game_jp: dict[tuple[str, str], str] = {}
+
+    for g, nen, njp, ntc, cid_concept in catalog_conn.execute(
+        """
+        SELECT game_code, name_en, name_jp, name_tc, concept_id
+        FROM cards
+        WHERE name_tc IS NOT NULL AND TRIM(name_tc) != ''
+        """
+    ):
+        tc_clean = str(ntc).strip()
+        if not tc_clean or _PLACEHOLDER_TC_RE.search(tc_clean):
+            continue
+        # Skip pure ASCII strings pretending to be TC translations
+        if tc_clean.isascii():
+            continue
+        g_up = str(g or "").upper()
+        if cid_concept and str(cid_concept).strip():
+            by_concept.setdefault(str(cid_concept).strip(), tc_clean)
+        if nen and str(nen).strip():
+            by_game_en.setdefault((g_up, str(nen).strip().lower()), tc_clean)
+        if njp and str(njp).strip():
+            by_game_jp.setdefault((g_up, str(njp).strip()), tc_clean)
+
+    return by_concept, by_game_en, by_game_jp
 
 
 _ALLOWED_SLANG_CATEGORIES = frozenset({"card_slang", "hk_tw_synonym", "character_slang", "set_slang"})
@@ -595,11 +937,6 @@ def build_incremental_merge_sql(
     staging_table: str,
     force_override_locked: bool = False,
 ) -> str:
-    """
-    Builds a PostgreSQL 18 `INSERT ... ON CONFLICT DO UPDATE` statement that enforces
-    field-level manual override protection via `admin_ops.manual_overrides` and preserves
-    PG-only extension columns when incoming SQLite values are NULL/0.
-    """
     schema_name, table_name = spec.pg_table.split(".", 1)
     pk_col = spec.pg_columns[0]
     col_list = ", ".join(spec.pg_columns)
@@ -649,10 +986,6 @@ def compute_incremental_table_diff(
     force_override_locked: bool = False,
     sample_limit: int = 25,
 ) -> dict[str, Any]:
-    """
-    Pure diff calculator used by unit tests and offline dry-run verification to prove
-    exact insert/update/locked-skip/unchanged counts under field-level override locks.
-    """
     inserts = 0
     updates = 0
     unchanged = 0
@@ -739,11 +1072,6 @@ def build_oss_set_cover_index(
     oss_keys: Iterable[str],
     key_prefix: str = "media_cache",
 ) -> tuple[dict[tuple[str, str, str], str], dict[tuple[str, str, str], str]]:
-    """
-    Indexes OSS `sets/<game>/<lang>/<stem>.<ext>` keys into:
-      - exact_map[(GAME, LANG, stem_lower)] -> relative path `sets/...`
-      - norm_map[(GAME, LANG, alnum_only_stem)] -> relative path `sets/...`
-    """
     clean_prefix = key_prefix.strip().strip("/")
     prefix_with_slash = f"{clean_prefix}/" if clean_prefix else ""
     exact_map: dict[tuple[str, str, str], str] = {}
@@ -753,10 +1081,14 @@ def build_oss_set_cover_index(
         rel = raw_key.lstrip("/")
         if prefix_with_slash and rel.startswith(prefix_with_slash):
             rel = rel[len(prefix_with_slash):]
+        if rel.lower() in QUARANTINED_SET_MEDIA_RELPATHS:
+            continue
         parts = rel.split("/")
-        if len(parts) != 4 or parts[0].lower() != "sets":
+        if len(parts) != 4 or parts[0].lower() not in ("sets", "pack_covers"):
             continue
         _, game, lang, filename = parts
+        if _AD_BANNER_FILENAME_RE.search(filename):
+            continue
         stem = os.path.splitext(filename)[0].lower()
         if not stem:
             continue
@@ -776,7 +1108,6 @@ def match_set_cover_path(
     exact_map: dict[tuple[str, str, str], str],
     norm_map: dict[tuple[str, str, str], str],
 ) -> str | None:
-    """Matches a `catalog.sets` row to its canonical relative OSS `sets/...webp` object key."""
     g = game_code.upper()
     l = language.upper()
     code_low = (set_code or "").strip().lower()
@@ -793,7 +1124,6 @@ def match_set_cover_path(
 def extract_taxonomy_from_manifest(
     manifest_path: Path,
 ) -> tuple[list[tuple[str, str, str, str, int]], list[tuple[str, str, int]]]:
-    """Parses `release_manifest.json` taxonomy into rows for `taxonomy_series_eras` and `taxonomy_variant_labels`."""
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
     taxonomy = data.get("taxonomy") or {}
     eras_out: list[tuple[str, str, str, str, int]] = []
@@ -839,7 +1169,6 @@ def _hmac_sha256(key: bytes | str, data: str) -> bytes:
 
 
 def list_oss_set_cover_keys(env: dict[str, str]) -> list[str]:
-    """Lists all keys under `<ALIYUN_OSS_KEY_PREFIX>/sets/` via Aliyun OSS V4 `ListObjectsV2`."""
     bucket = (env.get("ALIYUN_OSS_BUCKET") or "").strip()
     region = (env.get("ALIYUN_OSS_REGION") or "").strip().lower()
     region = re.sub(r"^https?://", "", region)
@@ -920,9 +1249,8 @@ def _fetch_xml(url: str) -> str:
         with urllib.request.urlopen(req, timeout=15) as resp:
             return resp.read().decode("utf-8")
     except Exception:
-        # Fallback to curl.exe on Windows when system proxy / TLS env requires it.
         return subprocess.check_output(
-            ["curl.exe", "-sS", "--max-time", "20", url],
+            ["curl", "-sS", "--max-time", "20", url],
             text=True,
             encoding="utf-8",
         )
@@ -935,7 +1263,36 @@ def _fetch_xml(url: str) -> str:
 def open_sqlite_ro(path: Path) -> sqlite3.Connection:
     if not path.is_file():
         raise FileNotFoundError(f"Required SQLite database not found: {path}")
-    return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+        return conn
+    except sqlite3.OperationalError:
+        conn.close()
+        return sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+
+
+def resolve_handoff_sqlite_paths(data_dir: Path) -> dict[str, Path]:
+    """Resolves `data_v3` (`staging`/`preview`) or `data_v2` SQLite paths + optional 4th sealed DB."""
+    def _pick(subdir: str, candidates: tuple[str, ...]) -> Path:
+        for name in candidates:
+            p = data_dir / subdir / name
+            if p.is_file():
+                return p
+        return data_dir / subdir / candidates[0]
+
+    return {
+        "catalog": _pick("01_catalog", ("artfct_catalog_staging.sqlite", "artfct_catalog.sqlite")),
+        "price_engine": _pick("02_price_engine", ("artfct_prices_preview.sqlite", "artfct_prices.sqlite")),
+        "grading_intel": _pick("03_grading_intel", ("artfct_grading_intel.sqlite",)),
+        "sealed_catalog": _pick("04_sealed_catalog", ("artfct_sealed_catalog.sqlite",)),
+    }
+
+
+def get_active_copy_specs(has_sealed_db: bool) -> tuple[TableCopySpec, ...]:
+    if has_sealed_db:
+        return TABLE_COPY_SPECS + SEALED_TABLE_COPY_SPECS
+    return TABLE_COPY_SPECS
 
 
 def run_preflight_audit(
@@ -943,30 +1300,44 @@ def run_preflight_audit(
     oss_env: dict[str, str] | None = None,
     skip_oss: bool = False,
     slang_json_path: Path | None = None,
+    media_dir: Path | None = None,
 ) -> dict[str, Any]:
     """
     Runs read-only integrity, row-count, 0-orphan, anti-zero POP, release_group,
-    flagship_priority, taxonomy, community_slang, and optional OSS `sets/` cover
-    matching checks across all 3 data_v2 DBs.
+    flagship_priority, taxonomy, community_slang, optional `04_sealed_catalog`,
+    and local `media_cache` / OSS `sets/` cover matching checks.
     """
-    catalog_db = data_dir / "01_catalog" / "artfct_catalog.sqlite"
-    price_db = data_dir / "02_price_engine" / "artfct_prices.sqlite"
-    grading_db = data_dir / "03_grading_intel" / "artfct_grading_intel.sqlite"
+    db_paths = resolve_handoff_sqlite_paths(data_dir)
+    catalog_db = db_paths["catalog"]
+    price_db = db_paths["price_engine"]
+    grading_db = db_paths["grading_intel"]
+    sealed_db = db_paths["sealed_catalog"]
     manifest_path = data_dir / "01_catalog" / "release_manifest.json"
+    effective_media_dir = media_dir if (media_dir and media_dir.is_dir()) else (
+        (data_dir / "media_cache") if (data_dir / "media_cache").is_dir() else None
+    )
 
-    conns = {
+    has_sealed = sealed_db.is_file()
+    conns: dict[str, sqlite3.Connection] = {
         "catalog": open_sqlite_ro(catalog_db),
         "price_engine": open_sqlite_ro(price_db),
         "grading_intel": open_sqlite_ro(grading_db),
     }
+    if has_sealed:
+        conns["sealed_catalog"] = open_sqlite_ro(sealed_db)
+
+    active_specs = get_active_copy_specs(has_sealed)
 
     try:
         quick_checks: dict[str, str] = {}
         for key, conn in conns.items():
-            quick_checks[key] = str(conn.execute("PRAGMA quick_check").fetchone()[0])
+            try:
+                quick_checks[key] = str(conn.execute("PRAGMA quick_check").fetchone()[0])
+            except sqlite3.DatabaseError as exc:
+                raise sqlite3.DatabaseError(f"{key} (sqlite {sqlite3.sqlite_version}): {exc}") from exc
 
         table_counts: dict[str, int] = {}
-        for spec in TABLE_COPY_SPECS:
+        for spec in active_specs:
             cnt = conns[spec.db_key].execute(f'SELECT COUNT(*) FROM "{spec.sqlite_table}"').fetchone()[0]
             table_counts[spec.pg_table] = int(cnt)
 
@@ -988,6 +1359,15 @@ def run_preflight_audit(
             cids = {r[0] for r in conns[db_key].execute(f'SELECT DISTINCT canonical_id FROM "{tbl}"')}
             orphan_checks[f"{db_key}.{tbl}"] = len(cids - catalog_cids)
 
+        if has_sealed:
+            sealed_card_refs = {
+                r[0]
+                for r in conns["sealed_catalog"].execute(
+                    "SELECT DISTINCT card_canonical_id FROM sealed_box_contents WHERE card_canonical_id IS NOT NULL AND TRIM(card_canonical_id) != ''"
+                )
+            }
+            orphan_checks["sealed_catalog.sealed_box_contents"] = len(sealed_card_refs - catalog_cids)
+
         # Anti-zero POP check
         anti_zero_violations = int(
             conns["grading_intel"].execute(
@@ -1004,12 +1384,17 @@ def run_preflight_audit(
             ).fetchone()[0]
         )
 
-        # Sanitization check on catalog.cards / card_variants image_path
+        # Sanitization check on image_path
         http_img_cards = int(
             conns["catalog"].execute("SELECT COUNT(*) FROM cards WHERE image_path LIKE 'http%'").fetchone()[0]
         )
         http_img_variants = int(
             conns["catalog"].execute("SELECT COUNT(*) FROM card_variants WHERE image_path LIKE 'http%'").fetchone()[0]
+        )
+        http_img_sealed = (
+            int(conns["sealed_catalog"].execute("SELECT COUNT(*) FROM sealed_products WHERE image_path LIKE 'http%'").fetchone()[0])
+            if has_sealed
+            else 0
         )
 
         # Release group & flagship priority derivation preview
@@ -1040,9 +1425,23 @@ def run_preflight_audit(
                 "total_terms": sum(len(e["slang_terms"]) for e in slang_entries),
             }
 
-        # Optional OSS set cover matching
-        oss_summary: dict[str, Any] = {"enabled": False, "oss_files": 0, "matched_sets": 0, "missing_sets": len(sets_rows)}
+        # Set cover matching: prefer verified local `media_cache` + `04_sealed_catalog` bridge, then optional OSS
         set_cover_map: dict[str, str] = {}
+        local_cover_summary: dict[str, Any] = {"enabled": False}
+        if effective_media_dir is not None:
+            set_cover_map, cov_stats = build_local_media_set_cover_map(
+                effective_media_dir,
+                sets_rows,
+                conns.get("sealed_catalog"),
+            )
+            local_cover_summary = {"enabled": True, "media_dir": str(effective_media_dir), **cov_stats}
+
+        oss_summary: dict[str, Any] = {
+            "enabled": False,
+            "oss_files": 0,
+            "matched_sets": len(set_cover_map),
+            "missing_sets": len(sets_rows) - len(set_cover_map),
+        }
         if not skip_oss and oss_env:
             key_prefix = (oss_env.get("ALIYUN_OSS_KEY_PREFIX") or "").strip().strip("/")
             oss_keys = list_oss_set_cover_keys(oss_env)
@@ -1050,6 +1449,8 @@ def run_preflight_audit(
                 exact_map, norm_map = build_oss_set_cover_index(oss_keys, key_prefix=key_prefix)
                 missing_by_gl: dict[str, int] = {}
                 for set_id, g, l, sc, _, _ in sets_rows:
+                    if set_id in set_cover_map:
+                        continue
                     matched = match_set_cover_path(g, l, set_id, sc, exact_map, norm_map)
                     if matched:
                         set_cover_map[set_id] = matched
@@ -1065,22 +1466,76 @@ def run_preflight_audit(
                     "missing_by_game_lang": dict(sorted(missing_by_gl.items())),
                 }
 
+        # When local media_cache is not mounted (e.g. OSS-only server), still bridge
+        # verified `sealed/...` physical box covers from `04_sealed_catalog` for any remaining sets.
+        if effective_media_dir is None and conns.get("sealed_catalog") is not None:
+            cat_rank = {"BOOSTER_BOX": 1, "DECK_GIFT_SET": 2, "ETB_UPC": 3, "SPECIAL_BOX": 4, "BLISTER_COLLECTION": 5}
+            s_rows = conns["sealed_catalog"].execute(
+                """
+                SELECT game_code, language, set_id, set_code, product_category, image_path
+                FROM sealed_products
+                WHERE image_path IS NOT NULL AND TRIM(image_path) != ''
+                """
+            ).fetchall()
+            s_sorted = sorted(s_rows, key=lambda r: cat_rank.get(str(r[4] or ""), 9))
+            sealed_by_sid: dict[str, str] = {}
+            sealed_by_code: dict[tuple[str, str, str], str] = {}
+            for g, l, sid, scode, _pcat, img_rel in s_sorted:
+                rel_clean = str(img_rel).strip().lstrip("/")
+                if not rel_clean.startswith("sealed/"):
+                    continue
+                scode_str = str(scode or "").strip()
+                if _PROMO_UMBRELLA_SET_RE.match(scode_str):
+                    continue
+                if sid and str(sid).strip():
+                    sealed_by_sid.setdefault(str(sid).strip(), rel_clean)
+                if scode_str:
+                    g_up, l_up = str(g).upper(), str(l).upper()
+                    sealed_by_code.setdefault((g_up, l_up, scode_str.upper()), rel_clean)
+                    alnum = re.sub(r"[^A-Z0-9]", "", scode_str.upper())
+                    if alnum:
+                        sealed_by_code.setdefault((g_up, l_up, alnum), rel_clean)
+            bridged_oss = 0
+            for set_id, g, l, sc, _, _ in sets_rows:
+                if set_id in set_cover_map or _PROMO_UMBRELLA_SET_RE.match(str(sc or "").strip()):
+                    continue
+                sc_up = str(sc or "").strip().upper()
+                alnum_up = re.sub(r"[^A-Z0-9]", "", sc_up)
+                bridged = (
+                    sealed_by_sid.get(str(set_id))
+                    or sealed_by_code.get((str(g).upper(), str(l).upper(), sc_up))
+                    or (sealed_by_code.get((str(g).upper(), str(l).upper(), alnum_up)) if alnum_up else None)
+                )
+                if bridged:
+                    set_cover_map[str(set_id)] = bridged
+                    bridged_oss += 1
+            if bridged_oss > 0:
+                oss_summary["bridged_from_sealed_catalog"] = bridged_oss
+                oss_summary["matched_sets"] = len(set_cover_map)
+                oss_summary["missing_sets"] = len(sets_rows) - len(set_cover_map)
+
         all_ok = (
             all(v == "ok" for v in quick_checks.values())
             and all(v == 0 for v in orphan_checks.values())
             and anti_zero_violations == 0
             and http_img_cards == 0
             and http_img_variants == 0
+            and http_img_sealed == 0
         )
 
         return {
             "status": "PASS" if all_ok else "FAIL",
+            "has_sealed_catalog": has_sealed,
             "sqlite_quick_check": quick_checks,
             "table_counts": table_counts,
             "total_source_rows": sum(table_counts.values()),
             "orphan_checks": orphan_checks,
             "anti_zero_violations": anti_zero_violations,
-            "http_image_path_leaks": {"cards": http_img_cards, "card_variants": http_img_variants},
+            "http_image_path_leaks": {
+                "cards": http_img_cards,
+                "card_variants": http_img_variants,
+                "sealed_products": http_img_sealed,
+            },
             "derived_release_groups": dict(sorted(rg_counts.items())),
             "flagship_sets_ranked": flagship_sets,
             "taxonomy_counts": {
@@ -1090,6 +1545,7 @@ def run_preflight_audit(
             "community_slang_seed": slang_summary,
             "agency_fee_schedules_seed": len(DEFAULT_AGENCY_FEE_SCHEDULES),
             "fx_seed_count": len(DEFAULT_FX_RATES_TO_HKD),
+            "local_media_set_covers": local_cover_summary,
             "oss_set_covers": oss_summary,
             "_set_cover_map": set_cover_map,
             "_slang_entries": slang_entries,
@@ -1100,18 +1556,35 @@ def run_preflight_audit(
 
 
 # ----------------------------------------------------------------------------
-# Streaming PostgreSQL Apply, Incremental Merge & 10-Point QA Gate
+# Streaming PostgreSQL Apply, Incremental Merge & Post-Import QA Gates
 # ----------------------------------------------------------------------------
+
+def _ensure_eight_canonical_games(cur: Any) -> None:
+    for code, name in ALL_EIGHT_CANONICAL_GAMES:
+        cur.execute(
+            """
+            INSERT INTO catalog.games (game_code, game_name, is_active, created_at)
+            VALUES (%s, %s, TRUE, NOW())
+            ON CONFLICT (game_code) DO UPDATE SET
+                game_name = EXCLUDED.game_name,
+                is_active = TRUE
+            """,
+            (code, name),
+        )
+
 
 def _iter_transformed_rows(
     spec: TableCopySpec,
     conns_ro: dict[str, sqlite3.Connection],
     set_cover_map: dict[str, str],
     catalog_pop_json_by_cid_grader: dict[tuple[str, str], str],
+    tc_maps: tuple[dict[str, str], dict[tuple[str, str], str], dict[tuple[str, str], str]] | None = None,
     batch_size: int = 10_000,
 ) -> Iterable[list[Any]]:
     bool_idx = {spec.pg_columns.index(c) for c in spec.bool_cols}
     null_idx = {spec.pg_columns.index(c) for c in spec.empty_to_null_cols}
+    by_concept, by_game_en, by_game_jp = tc_maps if tc_maps is not None else ({}, {}, {})
+
     src_cur = conns_ro[spec.db_key].execute(spec.sqlite_select)
     while True:
         chunk = src_cur.fetchmany(batch_size)
@@ -1124,11 +1597,41 @@ def _iter_transformed_rows(
                 cov = set_cover_map.get(set_id)
                 cov_type = "pack" if cov else None
                 flagship = derive_flagship_priority(sc)
+                stc_clean = normalize_empty_to_null(stc)
+                if isinstance(stc_clean, str) and _PLACEHOLDER_TC_RE.search(stc_clean):
+                    stc_clean = None
                 yield [
                     set_id, g, l, lpr, sc,
-                    normalize_empty_to_null(era), sp, sjp, sen, ssc, stc,
+                    normalize_empty_to_null(era), sp, sjp, sen, ssc, stc_clean,
                     normalize_empty_to_null(rd), ry, pt, mcn, cc,
                     rg, cov, cov_type, None, flagship, upd,
+                ]
+            elif spec.pg_table == "catalog.cards":
+                (
+                    cid, g, sid, l, lpr, sc, njp, nen, nsc, ntc,
+                    cnum, snum, rar, ctype, illus, img, concept_id, origin, upd,
+                ) = row
+                ntc_clean = normalize_empty_to_null(ntc)
+                if ntc_clean is None:
+                    g_up = str(g or "").upper()
+                    c_key = str(concept_id or "").strip()
+                    en_key = str(nen or "").strip().lower()
+                    jp_key = str(njp or "").strip()
+                    ntc_clean = (
+                        (by_concept.get(c_key) if c_key else None)
+                        or (by_game_en.get((g_up, en_key)) if en_key else None)
+                        or (by_game_jp.get((g_up, jp_key)) if jp_key else None)
+                    )
+                yield [
+                    cid, g, sid, l, lpr, sc,
+                    normalize_empty_to_null(njp),
+                    normalize_empty_to_null(nen),
+                    normalize_empty_to_null(nsc),
+                    ntc_clean,
+                    cnum, snum, rar, ctype, illus,
+                    normalize_empty_to_null(img),
+                    normalize_empty_to_null(concept_id),
+                    origin, upd,
                 ]
             elif spec.pg_table == "grading_intel.card_population_snapshots":
                 (
@@ -1159,8 +1662,15 @@ def _seed_reference_and_app_v2_tables(
     var_label_rows: list[tuple[Any, ...]],
     slang_entries: list[dict[str, Any]],
 ) -> dict[str, int]:
-    """Idempotently upserts taxonomy, FX baseline, 7-agency HK fees, and community_slang seeds."""
-    counts = {"taxonomy_series_eras": 0, "taxonomy_variant_labels": 0, "fx_daily_rates": 0, "agency_fee_schedules": 0, "community_slang_entries": 0}
+    counts = {
+        "taxonomy_series_eras": 0,
+        "taxonomy_variant_labels": 0,
+        "fx_daily_rates": 0,
+        "agency_fee_schedules": 0,
+        "community_slang_entries": 0,
+    }
+
+    _ensure_eight_canonical_games(cur)
 
     for row in eras_rows:
         cur.execute(
@@ -1189,7 +1699,7 @@ def _seed_reference_and_app_v2_tables(
         )
         counts["taxonomy_variant_labels"] += 1
 
-    fx_date = datetime.date(2026, 12, 7)
+    fx_date = datetime.date(2026, 12, 11)
     for ccy, (rate_str, src) in DEFAULT_FX_RATES_TO_HKD.items():
         cur.execute(
             """
@@ -1323,22 +1833,30 @@ def apply_migration_to_pg(
     batch_size: int = 10_000,
     job_id: str | None = None,
 ) -> dict[str, Any]:
-    import psycopg  # Lazy import so `--mode dry-run` works even without psycopg
+    import psycopg
 
     run_id = str(uuid.uuid4())
     started = time.time()
     set_cover_map: dict[str, str] = preflight.get("_set_cover_map") or {}
     slang_entries: list[dict[str, Any]] = preflight.get("_slang_entries") or []
+    has_sealed = bool(preflight.get("has_sealed_catalog"))
+    active_specs = get_active_copy_specs(has_sealed)
+
     manifest_path = data_dir / "01_catalog" / "release_manifest.json"
     eras_rows, var_label_rows = (
         extract_taxonomy_from_manifest(manifest_path) if manifest_path.is_file() else ([], [])
     )
 
-    conns_ro = {
-        "catalog": open_sqlite_ro(data_dir / "01_catalog" / "artfct_catalog.sqlite"),
-        "price_engine": open_sqlite_ro(data_dir / "02_price_engine" / "artfct_prices.sqlite"),
-        "grading_intel": open_sqlite_ro(data_dir / "03_grading_intel" / "artfct_grading_intel.sqlite"),
+    db_paths = resolve_handoff_sqlite_paths(data_dir)
+    conns_ro: dict[str, sqlite3.Connection] = {
+        "catalog": open_sqlite_ro(db_paths["catalog"]),
+        "price_engine": open_sqlite_ro(db_paths["price_engine"]),
+        "grading_intel": open_sqlite_ro(db_paths["grading_intel"]),
     }
+    if has_sealed:
+        conns_ro["sealed_catalog"] = open_sqlite_ro(db_paths["sealed_catalog"])
+
+    tc_maps = build_cross_lingual_card_tc_map(conns_ro["catalog"])
 
     catalog_pop_json_by_cid_grader: dict[tuple[str, str], str] = {}
     for cid, grader, gjson in conns_ro["catalog"].execute(
@@ -1351,7 +1869,6 @@ def apply_migration_to_pg(
     try:
         with psycopg.connect(database_url, autocommit=False) as pg:
             with pg.cursor() as cur:
-                # 1. Apply ordered PostgreSQL 18 migrations (0001 baseline + 0002 App v2 & admin_ops)
                 _apply_migration_sql_files(cur, migration_files)
 
                 cur.execute(
@@ -1363,9 +1880,21 @@ def apply_migration_to_pg(
                 )
 
                 if truncate_first:
-                    cur.execute(
+                    sealed_truncate_prefix = (
                         """
+                        price_engine.sealed_market_prices,
+                        catalog.sealed_barcodes,
+                        catalog.sealed_product_aliases,
+                        catalog.sealed_box_contents,
+                        catalog.sealed_products,
+                        """
+                        if has_sealed
+                        else ""
+                    )
+                    cur.execute(
+                        f"""
                         TRUNCATE TABLE
+                            {sealed_truncate_prefix}
                             grading_intel.api_quota_ledger,
                             grading_intel.psa_refresh_queue,
                             grading_intel.card_population_snapshots,
@@ -1397,41 +1926,39 @@ def apply_migration_to_pg(
                         """
                     )
 
-                # 2. Stream all 22 SQLite tables via COPY FROM STDIN
-                for idx, spec in enumerate(TABLE_COPY_SPECS, start=1):
+                for idx, spec in enumerate(active_specs, start=1):
                     col_list = ", ".join(spec.pg_columns)
                     written_tbl = 0
                     with cur.copy(f"COPY {spec.pg_table} ({col_list}) FROM STDIN") as copy:
                         for out_row in _iter_transformed_rows(
-                            spec, conns_ro, set_cover_map, catalog_pop_json_by_cid_grader, batch_size
+                            spec, conns_ro, set_cover_map, catalog_pop_json_by_cid_grader, tc_maps, batch_size
                         ):
                             copy.write_row(out_row)
                             written_tbl += 1
+                    # Guarantee all 8 canonical games exist in catalog.games immediately after games table copy
+                    if spec.pg_table == "catalog.games":
+                        _ensure_eight_canonical_games(cur)
                     total_written += written_tbl
-                    logs.append(f"[{idx}/{len(TABLE_COPY_SPECS)}] COPY {spec.pg_table}: {written_tbl} rows")
+                    logs.append(f"[{idx}/{len(active_specs)}] COPY {spec.pg_table}: {written_tbl} rows")
                     if job_id:
                         _update_import_job_row(
                             database_url,
                             job_id,
                             status="running",
-                            progress_json={"step": idx, "total_steps": len(TABLE_COPY_SPECS) + 2, "table": spec.pg_table, "rows_written": total_written},
+                            progress_json={"step": idx, "total_steps": len(active_specs) + 2, "table": spec.pg_table, "rows_written": total_written},
                             log_tail="\n".join(logs),
                         )
 
-                # 3. Seed taxonomy, FX, 7-agency HK grading fee schedules, and community_slang
                 seed_counts = _seed_reference_and_app_v2_tables(cur, eras_rows, var_label_rows, slang_entries)
                 total_written += sum(seed_counts.values())
 
-                # 4. Materialize price_engine.card_price_summary + catalog.sets coverage counts
                 cur.execute("SELECT cards_summarized, sets_updated FROM price_engine.refresh_card_price_summary()")
                 summary_cards, summary_sets = cur.fetchone()
                 logs.append(f"[refresh] card_price_summary={summary_cards} cards, sets_updated={summary_sets}")
 
-                # 5. Synchronize all IDENTITY sequences past MAX(pk)
                 _sync_identity_sequences(cur)
 
-                # 6. Run Post-Import 10-Point QA Verification Gate
-                qa_report = verify_pg_state(cur, expected_counts=preflight["table_counts"])
+                qa_report = verify_pg_state(cur, expected_counts=preflight["table_counts"], check_sealed=has_sealed)
                 final_status = "succeeded" if qa_report["overall_status"] == "PASS" else "failed"
                 cur.execute(
                     """
@@ -1454,7 +1981,7 @@ def apply_migration_to_pg(
             database_url,
             job_id,
             status="succeeded" if qa_report["overall_status"] == "PASS" else "failed",
-            progress_json={"step": len(TABLE_COPY_SPECS) + 2, "total_steps": len(TABLE_COPY_SPECS) + 2, "rows_written": total_written},
+            progress_json={"step": len(active_specs) + 2, "total_steps": len(active_specs) + 2, "rows_written": total_written},
             log_tail="\n".join(logs),
             verification_json=qa_report,
             mark_finished=True,
@@ -1481,31 +2008,30 @@ def run_incremental_migration_to_pg(
     batch_size: int = 10_000,
     job_id: str | None = None,
 ) -> dict[str, Any]:
-    """
-    Executes two-stage incremental SQLite -> PostgreSQL 18 sync with field-level
-    `admin_ops.manual_overrides` protection:
-      - `preview_only=True`: loads into TEMP staging tables, computes exact per-table
-        inserts / updates / locked_conflicts / unchanged counts, and rolls back cleanly.
-      - `preview_only=False`: merges staging into live tables respecting manual override locks
-        (unless `force_override_locked=True`), refreshes `card_price_summary`, syncs sequences,
-        and runs the 10-point post-import QA gate.
-    """
     import psycopg
 
     run_id = str(uuid.uuid4())
     started = time.time()
     set_cover_map: dict[str, str] = preflight.get("_set_cover_map") or {}
     slang_entries: list[dict[str, Any]] = preflight.get("_slang_entries") or []
+    has_sealed = bool(preflight.get("has_sealed_catalog"))
+    active_specs = get_active_copy_specs(has_sealed)
+
     manifest_path = data_dir / "01_catalog" / "release_manifest.json"
     eras_rows, var_label_rows = (
         extract_taxonomy_from_manifest(manifest_path) if manifest_path.is_file() else ([], [])
     )
 
-    conns_ro = {
-        "catalog": open_sqlite_ro(data_dir / "01_catalog" / "artfct_catalog.sqlite"),
-        "price_engine": open_sqlite_ro(data_dir / "02_price_engine" / "artfct_prices.sqlite"),
-        "grading_intel": open_sqlite_ro(data_dir / "03_grading_intel" / "artfct_grading_intel.sqlite"),
+    db_paths = resolve_handoff_sqlite_paths(data_dir)
+    conns_ro: dict[str, sqlite3.Connection] = {
+        "catalog": open_sqlite_ro(db_paths["catalog"]),
+        "price_engine": open_sqlite_ro(db_paths["price_engine"]),
+        "grading_intel": open_sqlite_ro(db_paths["grading_intel"]),
     }
+    if has_sealed:
+        conns_ro["sealed_catalog"] = open_sqlite_ro(db_paths["sealed_catalog"])
+
+    tc_maps = build_cross_lingual_card_tc_map(conns_ro["catalog"])
 
     catalog_pop_json_by_cid_grader: dict[tuple[str, str], str] = {}
     for cid, grader, gjson in conns_ro["catalog"].execute(
@@ -1524,6 +2050,7 @@ def run_incremental_migration_to_pg(
             with pg.cursor() as cur:
                 if not preview_only:
                     _apply_migration_sql_files(cur, migration_files)
+                    _ensure_eight_canonical_games(cur)
                     cur.execute(
                         """
                         INSERT INTO ocr_ops.ingest_runs (run_id, job_type, status, records_read)
@@ -1532,7 +2059,7 @@ def run_incremental_migration_to_pg(
                         (run_id, preflight["total_source_rows"]),
                     )
 
-                for idx, spec in enumerate(TABLE_COPY_SPECS, start=1):
+                for idx, spec in enumerate(active_specs, start=1):
                     schema_name, table_name = spec.pg_table.split(".", 1)
                     pk_col = spec.pg_columns[0]
                     col_list = ", ".join(spec.pg_columns)
@@ -1544,12 +2071,11 @@ def run_incremental_migration_to_pg(
                     staged_rows = 0
                     with cur.copy(f"COPY {staging_tbl} ({col_list}) FROM STDIN") as copy:
                         for out_row in _iter_transformed_rows(
-                            spec, conns_ro, set_cover_map, catalog_pop_json_by_cid_grader, batch_size
+                            spec, conns_ro, set_cover_map, catalog_pop_json_by_cid_grader, tc_maps, batch_size
                         ):
                             copy.write_row(out_row)
                             staged_rows += 1
 
-                    # Exact DB-side diff statistics before merge
                     cur.execute(
                         f"""
                         SELECT
@@ -1612,14 +2138,14 @@ def run_incremental_migration_to_pg(
                         cur.execute(merge_sql)
 
                     logs.append(
-                        f"[{idx}/{len(TABLE_COPY_SPECS)}] {spec.pg_table}: incoming={staged_rows}, inserts={ins_cnt}, matched={matched_cnt}, locked_fields={locked_fields_touched}"
+                        f"[{idx}/{len(active_specs)}] {spec.pg_table}: incoming={staged_rows}, inserts={ins_cnt}, matched={matched_cnt}, locked_fields={locked_fields_touched}"
                     )
                     if job_id:
                         _update_import_job_row(
                             database_url,
                             job_id,
                             status="running",
-                            progress_json={"step": idx, "total_steps": len(TABLE_COPY_SPECS) + 2, "table": spec.pg_table},
+                            progress_json={"step": idx, "total_steps": len(active_specs) + 2, "table": spec.pg_table},
                             log_tail="\n".join(logs),
                         )
 
@@ -1630,7 +2156,7 @@ def run_incremental_migration_to_pg(
                     cur.execute("SELECT cards_summarized, sets_updated FROM price_engine.refresh_card_price_summary()")
                     summary_cards, summary_sets = cur.fetchone()
                     _sync_identity_sequences(cur)
-                    qa_report = verify_pg_state(cur, expected_counts=None)
+                    qa_report = verify_pg_state(cur, expected_counts=None, check_sealed=has_sealed)
                     final_status = "succeeded" if qa_report["overall_status"] == "PASS" else "failed"
                     cur.execute(
                         """
@@ -1684,23 +2210,34 @@ def run_incremental_migration_to_pg(
     }
 
 
-def verify_pg_state(cur: Any, expected_counts: dict[str, int] | None = None) -> dict[str, Any]:
-    """Executes the 10-point PostgreSQL 18 QA verification gate."""
+def verify_pg_state(
+    cur: Any,
+    expected_counts: dict[str, int] | None = None,
+    check_sealed: bool = False,
+) -> dict[str, Any]:
+    """Executes the PostgreSQL 18 QA verification gate across core + sealed + 8-brand + price trust invariants."""
     checks: list[dict[str, Any]] = []
+    specs_to_check = get_active_copy_specs(check_sealed)
 
-    # Gate 1: Row counts across all 22 core tables
+    # Gate 1: Row counts across all core (+ sealed) tables
     pg_counts: dict[str, int] = {}
     mismatches: dict[str, dict[str, int]] = {}
-    for spec in TABLE_COPY_SPECS:
+    for spec in specs_to_check:
         cur.execute(f"SELECT COUNT(*) FROM {spec.pg_table}")
         actual = int(cur.fetchone()[0])
         pg_counts[spec.pg_table] = actual
-        if expected_counts is not None and actual != expected_counts.get(spec.pg_table):
-            mismatches[spec.pg_table] = {"expected": expected_counts.get(spec.pg_table, -1), "actual": actual}
+        if expected_counts is not None and spec.pg_table in expected_counts:
+            exp = expected_counts[spec.pg_table]
+            if spec.pg_table == "catalog.games":
+                # catalog.games is always ensured >= 8 canonical brands
+                if actual < exp:
+                    mismatches[spec.pg_table] = {"expected": exp, "actual": actual}
+            elif actual != exp:
+                mismatches[spec.pg_table] = {"expected": exp, "actual": actual}
     checks.append({
         "gate": "1_row_count_parity_22_tables",
         "passed": len(mismatches) == 0,
-        "details": {"mismatches": mismatches, "total_rows": sum(pg_counts.values())},
+        "details": {"mismatches": mismatches, "total_rows": sum(pg_counts.values()), "tables_checked": len(specs_to_check)},
     })
 
     # Gate 2: Zero cross-schema orphan canonical_id
@@ -1726,6 +2263,15 @@ def verify_pg_state(cur: Any, expected_counts: dict[str, int] | None = None) -> 
             """
         )
         orphans[tbl] = int(cur.fetchone()[0])
+    if check_sealed:
+        cur.execute(
+            """
+            SELECT COUNT(*) FROM catalog.sealed_box_contents sc
+            LEFT JOIN catalog.cards c ON c.canonical_id = sc.card_canonical_id
+            WHERE sc.card_canonical_id IS NOT NULL AND c.canonical_id IS NULL
+            """
+        )
+        orphans["catalog.sealed_box_contents"] = int(cur.fetchone()[0])
     checks.append({
         "gate": "2_zero_cross_schema_orphans",
         "passed": all(v == 0 for v in orphans.values()),
@@ -1752,7 +2298,9 @@ def verify_pg_state(cur: Any, expected_counts: dict[str, int] | None = None) -> 
         "details": {"violations": pop_violations},
     })
 
-    # Gate 4: Taxonomy & FX seed tables populated
+    # Gate 4: 8 brands, Taxonomy & FX seed tables populated
+    cur.execute("SELECT COUNT(*) FROM catalog.games WHERE is_active = TRUE")
+    games_cnt = int(cur.fetchone()[0])
     cur.execute("SELECT COUNT(*) FROM catalog.taxonomy_series_eras")
     era_cnt = int(cur.fetchone()[0])
     cur.execute("SELECT COUNT(*) FROM catalog.taxonomy_variant_labels")
@@ -1761,11 +2309,16 @@ def verify_pg_state(cur: Any, expected_counts: dict[str, int] | None = None) -> 
     fx_cnt = int(cur.fetchone()[0])
     checks.append({
         "gate": "4_taxonomy_and_fx_seeded",
-        "passed": era_cnt > 0 and var_cnt > 0 and fx_cnt >= 3,
-        "details": {"taxonomy_series_eras": era_cnt, "taxonomy_variant_labels": var_cnt, "fx_daily_rates": fx_cnt},
+        "passed": games_cnt >= 8 and era_cnt > 0 and var_cnt > 0 and fx_cnt >= 3,
+        "details": {
+            "active_games": games_cnt,
+            "taxonomy_series_eras": era_cnt,
+            "taxonomy_variant_labels": var_cnt,
+            "fx_daily_rates": fx_cnt,
+        },
     })
 
-    # Gate 5: Sets release_group & OSS cover_image_path backfill
+    # Gate 5: Sets release_group & cover_image_path backfill
     cur.execute("SELECT COUNT(*) FROM catalog.sets WHERE release_group IS NOT NULL")
     rg_filled = int(cur.fetchone()[0])
     cur.execute("SELECT COUNT(*) FROM catalog.sets WHERE cover_image_path IS NOT NULL")
@@ -1783,7 +2336,10 @@ def verify_pg_state(cur: Any, expected_counts: dict[str, int] | None = None) -> 
     for tbl, pk_col in IDENTITY_TABLES:
         cur.execute(f"SELECT COALESCE(MAX({pk_col}), 0) FROM {tbl}")
         max_pk = int(cur.fetchone()[0])
-        cur.execute("SELECT last_value FROM pg_sequences WHERE schemaname = %s AND sequencename = split_part(pg_get_serial_sequence(%s, %s), '.', 2)", (tbl.split(".")[0], tbl, pk_col))
+        cur.execute(
+            "SELECT last_value FROM pg_sequences WHERE schemaname = %s AND sequencename = split_part(pg_get_serial_sequence(%s, %s), '.', 2)",
+            (tbl.split(".")[0], tbl, pk_col),
+        )
         seq_row = cur.fetchone()
         last_val = int(seq_row[0]) if seq_row and seq_row[0] is not None else 0
         if max_pk > 0 and last_val < max_pk:
@@ -1822,15 +2378,21 @@ def verify_pg_state(cur: Any, expected_counts: dict[str, int] | None = None) -> 
         "details": {"schemas": schemas},
     })
 
-    # Gate 9: App v2 card_price_summary read model & sets coverage counts materialized
+    # Gate 9: App v2 card_price_summary read model & zero catalog_snapshot pollution
     cur.execute("SELECT COUNT(*) FROM price_engine.card_price_summary")
     summary_cnt = int(cur.fetchone()[0])
+    cur.execute("SELECT COUNT(*) FROM price_engine.card_price_summary WHERE data_source_mode = 'catalog_snapshot'")
+    polluted_snap_cnt = int(cur.fetchone()[0])
     cur.execute("SELECT COUNT(*) FROM catalog.cards")
     cards_cnt = int(cur.fetchone()[0])
     checks.append({
         "gate": "9_card_price_summary_materialized",
-        "passed": summary_cnt == cards_cnt and cards_cnt > 0,
-        "details": {"card_price_summary_rows": summary_cnt, "catalog_cards_rows": cards_cnt},
+        "passed": summary_cnt == cards_cnt and cards_cnt > 0 and polluted_snap_cnt == 0,
+        "details": {
+            "card_price_summary_rows": summary_cnt,
+            "catalog_cards_rows": cards_cnt,
+            "polluted_catalog_snapshot_rows": polluted_snap_cnt,
+        },
     })
 
     # Gate 10: 7-agency HK fee schedules & community slang table present
@@ -1859,7 +2421,7 @@ def verify_pg_state(cur: Any, expected_counts: dict[str, int] | None = None) -> 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="ARTFCT data_v2 (3 SQLite DBs) -> PostgreSQL 18 full & incremental migration tool"
+        description="ARTFCT data_v2 (3+1 SQLite DBs) -> PostgreSQL 18 full & incremental migration tool"
     )
     parser.add_argument(
         "--mode",
@@ -1867,6 +2429,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         default="dry-run",
     )
     parser.add_argument("--data-dir", required=True, help="Path to handoff data_v2 directory")
+    parser.add_argument("--media-dir", default="", help="Optional path to local media_cache directory for verified pack/3D-box set covers")
     parser.add_argument("--migrations-dir", default=str(DEFAULT_MIGRATIONS_DIR), help="Directory containing ordered *.sql migrations")
     parser.add_argument("--ddl-path", default="", help="Optional single SQL file override (legacy flag)")
     parser.add_argument("--slang-json", default="", help="Optional path to community_slang.json seed file")
@@ -1880,6 +2443,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     data_dir = Path(args.data_dir)
+    media_dir = Path(args.media_dir) if args.media_dir.strip() else None
     explicit_ddl = Path(args.ddl_path) if args.ddl_path.strip() else None
     try:
         migration_files = list_migration_sql_files(Path(args.migrations_dir), explicit_ddl_path=explicit_ddl)
@@ -1897,6 +2461,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         oss_env=oss_env,
         skip_oss=args.skip_oss,
         slang_json_path=slang_path,
+        media_dir=media_dir,
     )
     sanitized_preflight = {k: v for k, v in preflight.items() if not k.startswith("_")}
     job_id = args.job_id.strip() or None

@@ -14,6 +14,7 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   let relPath = sanitizeMediaRelativePath(searchParams.get("path"));
   const cardId = (searchParams.get("cardId") ?? "").trim();
+  const sealedId = (searchParams.get("sealedId") ?? "").trim();
   const wantsRedirect = searchParams.get("redirect") === "1";
   const wantsRefresh = searchParams.get("refresh") === "1";
 
@@ -24,6 +25,13 @@ export async function GET(request: Request) {
     ).catch(() => ({ rows: [] as Array<{ image_path: string | null }> }));
     relPath = sanitizeMediaRelativePath(row.rows[0]?.image_path);
   }
+  if (!relPath && sealedId) {
+    const row = await dbQuery<{ image_path: string | null }>(
+      `SELECT image_path FROM catalog.sealed_products WHERE sealed_canonical_id = $1 LIMIT 1`,
+      [sealedId],
+    ).catch(() => ({ rows: [] as Array<{ image_path: string | null }> }));
+    relPath = sanitizeMediaRelativePath(row.rows[0]?.image_path);
+  }
 
   if (!relPath) {
     return NextResponse.json({ ok: false, error: "非法或缺失图片路径" }, { status: 400 });
@@ -31,6 +39,7 @@ export async function GET(request: Request) {
 
   await ensureIntegrationSettingsLoaded();
   const cfg = getOssConfig();
+  const localRoot = getEffectiveSettingSync("CARD_INTEL_LOCAL_MEDIA_DIR");
 
   // Escape hatch if a caller explicitly wants a raw OSS 302 redirect
   if (wantsRedirect && cfg) {
@@ -48,7 +57,23 @@ export async function GET(request: Request) {
   const cached = await getOrFetchCachedImage(
     safePath,
     async () => {
-      // Origin 1: Aliyun OSS V4 signed fetch (with 1 retry on transient timeout/5xx)
+      // Origin 1 (Fast Local Origin): Check mounted `CARD_INTEL_LOCAL_MEDIA_DIR` FIRST (<2ms, zero network timeout!)
+      if (localRoot) {
+        const rootResolved = path.resolve(localRoot);
+        const candidate = path.resolve(rootResolved, safePath);
+        if (candidate.startsWith(rootResolved + path.sep)) {
+          const buf = await fs.readFile(candidate).catch(() => null);
+          if (buf && buf.byteLength > 0) {
+            ossTransientError = false;
+            return {
+              buffer: buf,
+              contentType: guessImageContentType(safePath),
+            };
+          }
+        }
+      }
+
+      // Origin 2 (Cloud Origin Fallback): Aliyun OSS V4 signed fetch
       if (cfg) {
         for (let attempt = 0; attempt < 2; attempt++) {
           const signedUrl = buildOssPresignedGetUrl(cfg, safePath, 300);
@@ -78,31 +103,17 @@ export async function GET(request: Request) {
         }
       }
 
-      // Origin 2: Optional local media fallback dir
-      const localRoot = getEffectiveSettingSync("CARD_INTEL_LOCAL_MEDIA_DIR");
-      if (localRoot) {
-        const rootResolved = path.resolve(localRoot);
-        const candidate = path.resolve(rootResolved, safePath);
-        if (candidate.startsWith(rootResolved + path.sep)) {
-          const buf = await fs.readFile(candidate).catch(() => null);
-          if (buf && buf.byteLength > 0) {
-            ossTransientError = false;
-            return {
-              buffer: buf,
-              contentType: guessImageContentType(safePath),
-            };
-          }
-        }
-      }
-
       return null;
     },
     { forceRefresh },
   );
 
   if (!cached) {
-    if (!cfg && !getEffectiveSettingSync("CARD_INTEL_LOCAL_MEDIA_DIR")) {
-      return NextResponse.json({ ok: false, error: "未配置阿里云 OSS 凭据" }, { status: 503, headers: { "Cache-Control": "no-store" } });
+    if (!cfg && !localRoot) {
+      return NextResponse.json(
+        { ok: false, error: "未配置本机媒体目录或阿里云 OSS 凭据" },
+        { status: 503, headers: { "Cache-Control": "no-store" } },
+      );
     }
     if (ossTransientError) {
       return NextResponse.json(
@@ -121,9 +132,8 @@ export async function GET(request: Request) {
       ? "memory-hit"
       : cached.layer === "disk-hit"
         ? "disk-hit"
-        : "oss-fetch";
+        : "origin-fetch";
 
-  // Tier 1: Browser Conditional ETag -> 304 Not Modified
   const ifNoneMatch = (request.headers.get("if-none-match") ?? "").trim();
   if (ifNoneMatch && ifNoneMatch === cached.entry.etag) {
     return new NextResponse(null, {

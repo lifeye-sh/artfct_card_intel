@@ -1331,6 +1331,11 @@ export function AiOcrConfigClient() {
                   <option value="寶可夢">寶可夢 (PTCG)</option>
                   <option value="海賊王">海賊王 (OPCG)</option>
                   <option value="遊戲王">遊戲王 (YGO)</option>
+                  <option value="迪士尼洛卡納">迪士尼洛卡納 (LOR)</option>
+                  <option value="符文戰場">符文戰場 (RFB)</option>
+                  <option value="魔法風雲會">魔法風雲會 (MTG)</option>
+                  <option value="黑白雙翼">黑白雙翼 (WS)</option>
+                  <option value="Union Arena">Union Arena (UA)</option>
                 </select>
               </div>
               <div>
@@ -1458,28 +1463,52 @@ export function AiOcrConfigClient() {
                       <div className="font-mono text-[10.5px] text-emerald-700 dark:text-emerald-300">
                         对齐方式：{sandboxRes.catalogMatch.matchReason}
                       </div>
-                      {(sandboxRes.catalogMatch.referencePriceHKD ||
-                        sandboxRes.catalogMatch.rawPriceHKD ||
-                        sandboxRes.catalogMatch.gradedPriceHKD) && (
-                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5 font-mono text-[10.5px]">
-                          {sandboxRes.catalogMatch.referencePriceHKD ? (
-                            <span className="rounded bg-emerald-600/15 px-1.5 py-0.5 font-semibold text-emerald-700 dark:text-emerald-300">
-                              市场参考 HK${Math.round(sandboxRes.catalogMatch.referencePriceHKD).toLocaleString("en-US")}
-                            </span>
-                          ) : null}
-                          {sandboxRes.catalogMatch.rawPriceHKD ? (
-                            <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[var(--text-secondary)]">
-                              RAW HK${Math.round(sandboxRes.catalogMatch.rawPriceHKD).toLocaleString("en-US")}
-                            </span>
-                          ) : null}
-                          {sandboxRes.catalogMatch.gradedPriceHKD ? (
-                            <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[var(--text-secondary)]">
-                              {sandboxRes.catalogMatch.gradedLabel ?? "PSA 10"} HK$
-                              {Math.round(sandboxRes.catalogMatch.gradedPriceHKD).toLocaleString("en-US")}
-                            </span>
-                          ) : null}
-                        </div>
-                      )}
+                      {(() => {
+                        const mp = sandboxRes.marketPrice;
+                        const matchedHkd = mp?.matchedPriceHKD ?? sandboxRes.catalogMatch.referencePriceHKD ?? null;
+                        const matchedLabel = mp?.matchedPriceLabel ?? null;
+                        const isGradedUnpriced =
+                          sandboxRes.status === "matched" &&
+                          sandboxRes.identity?.productType === "graded" &&
+                          matchedHkd == null;
+                        const unpricedGradeTitle =
+                          [sandboxRes.identity?.gradingOrg, sandboxRes.identity?.gradingScore]
+                            .filter(Boolean)
+                            .join(" ") ||
+                          matchedLabel ||
+                          "该评级";
+                        const hasAnyPriceInfo =
+                          Boolean(matchedHkd) ||
+                          isGradedUnpriced ||
+                          Boolean(sandboxRes.catalogMatch.rawPriceHKD) ||
+                          Boolean(sandboxRes.catalogMatch.gradedPriceHKD);
+                        if (!hasAnyPriceInfo) return null;
+                        return (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5 font-mono text-[10.5px]">
+                            {matchedHkd ? (
+                              <span className="rounded bg-emerald-600/15 px-1.5 py-0.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                                匹配行情{matchedLabel ? ` (${matchedLabel})` : ""} HK$
+                                {Math.round(matchedHkd).toLocaleString("en-US")}
+                              </span>
+                            ) : isGradedUnpriced ? (
+                              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-semibold text-amber-700 dark:text-amber-300">
+                                暂无 {unpricedGradeTitle} 近期行情
+                              </span>
+                            ) : null}
+                            {sandboxRes.catalogMatch.rawPriceHKD ? (
+                              <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[var(--text-secondary)]">
+                                RAW HK${Math.round(sandboxRes.catalogMatch.rawPriceHKD).toLocaleString("en-US")}
+                              </span>
+                            ) : null}
+                            {sandboxRes.catalogMatch.gradedPriceHKD ? (
+                              <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[var(--text-secondary)]">
+                                {sandboxRes.catalogMatch.gradedLabel ?? "PSA 10"} HK$
+                                {Math.round(sandboxRes.catalogMatch.gradedPriceHKD).toLocaleString("en-US")}
+                              </span>
+                            ) : null}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 )}
@@ -1488,7 +1517,7 @@ export function AiOcrConfigClient() {
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <div className="font-semibold text-[var(--text-secondary)]">
-                        候选卡列表（总计 {sandboxRes.pagination?.total ?? sandboxRes.candidates.length} 张 · 本页 {sandboxRes.candidates.length} 张）
+                        候选列表（总计 {sandboxRes.pagination?.total ?? sandboxRes.candidates.length} 项 · 本页 {sandboxRes.candidates.length} 项）
                       </div>
                       {sandboxRes.pagination && (
                         <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
@@ -1524,7 +1553,7 @@ export function AiOcrConfigClient() {
                               <div className="mt-0.5 flex flex-wrap gap-1.5 font-mono text-[10px]">
                                 {typeof cand.referencePriceHKD === "number" && cand.referencePriceHKD > 0 && (
                                   <span className="font-semibold text-emerald-700 dark:text-emerald-300">
-                                    参考 HK${Math.round(cand.referencePriceHKD).toLocaleString("en-US")}
+                                    匹配 HK${Math.round(cand.referencePriceHKD).toLocaleString("en-US")}
                                   </span>
                                 )}
                                 {typeof cand.rawPriceHKD === "number" && cand.rawPriceHKD > 0 && (

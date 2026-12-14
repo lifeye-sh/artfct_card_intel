@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
+import { AdminLocaleProvider } from "@/components/AdminLocaleProvider";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "ARTFCT Card-Intel · 卡库 Web 管理系统",
-  description: "ARTFCT 独立卡库数据底座、图鉴所见即所得维护工作台、OSS 媒体中心与 SQLite 迁移控制台",
+  title: "ARTFCT Card-Intel · 卡庫管理中台",
+  description: "ARTFCT 獨立卡庫數據底座、單卡與原封卡盒圖鑑所見即所得維護工作台、OSS 媒體中心與 PG18 遷移控制台",
 };
 
 const THEME_INIT_SCRIPT = `
@@ -23,11 +24,13 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="zh-CN" suppressHydrationWarning>
+    <html lang="zh-HK" suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
-      <body className="min-h-screen antialiased">{children}</body>
+      <body className="min-h-screen antialiased">
+        <AdminLocaleProvider>{children}</AdminLocaleProvider>
+      </body>
     </html>
   );
 }

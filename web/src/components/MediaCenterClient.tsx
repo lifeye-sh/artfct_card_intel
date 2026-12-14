@@ -9,6 +9,9 @@ import { CardArtwork, SetCoverArtwork } from "@/components/CatalogMediaImage";
 interface MediaQueueRow {
   set_id?: string;
   canonical_id?: string;
+  sealed_canonical_id?: string;
+  product_category?: string;
+  packs_count?: number | null;
   game_code: string;
   language: string;
   set_code: string;
@@ -20,9 +23,9 @@ interface MediaQueueRow {
 }
 
 export function MediaCenterClient() {
-  const [queue, setQueue] = useState<"missing_set_covers" | "missing_card_images" | "upgrade_card_art">(
-    "missing_set_covers",
-  );
+  const [queue, setQueue] = useState<
+    "missing_set_covers" | "missing_sealed_covers" | "missing_card_images" | "upgrade_card_art"
+  >("missing_set_covers");
   const [game, setGame] = useState("");
   const [lang, setLang] = useState("");
   const [items, setItems] = useState<MediaQueueRow[]>([]);
@@ -77,7 +80,7 @@ export function MediaCenterClient() {
 
   const uploadSingle = async (
     file: File,
-    targetType: "set_cover" | "card",
+    targetType: "set_cover" | "sealed_cover" | "card",
     targetId: string,
   ): Promise<boolean> => {
     setUploadingId(targetId);
@@ -112,6 +115,9 @@ export function MediaCenterClient() {
         if (queue === "missing_card_images") {
           return item.canonical_id?.toLowerCase() === stem;
         }
+        if (queue === "missing_sealed_covers") {
+          return item.sealed_canonical_id?.toLowerCase() === stem || item.set_code.toLowerCase() === stem;
+        }
         return (
           item.set_code.toLowerCase() === stem ||
           item.set_code.toLowerCase().replace(/[^a-z0-9]/g, "") === stem.replace(/[^a-z0-9]/g, "") ||
@@ -122,8 +128,19 @@ export function MediaCenterClient() {
         skipCount += 1;
         continue;
       }
-      const targetId = queue === "missing_card_images" ? match.canonical_id! : match.set_id!;
-      const ok = await uploadSingle(f, queue === "missing_card_images" ? "card" : "set_cover", targetId);
+      const targetId =
+        queue === "missing_card_images"
+          ? match.canonical_id!
+          : queue === "missing_sealed_covers"
+            ? match.sealed_canonical_id!
+            : match.set_id!;
+      const targetKind =
+        queue === "missing_card_images"
+          ? "card"
+          : queue === "missing_sealed_covers"
+            ? "sealed_cover"
+            : "set_cover";
+      const ok = await uploadSingle(f, targetKind, targetId);
       if (ok) okCount += 1;
     }
     setBatchProgress(null);
@@ -212,6 +229,7 @@ export function MediaCenterClient() {
         <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-xs">
           {[
             { k: "missing_set_covers" as const, l: "缺失系列封面队列" },
+            { k: "missing_sealed_covers" as const, l: "缺失原封卡盒封面" },
             { k: "missing_card_images" as const, l: "缺失主卡图队列" },
             { k: "upgrade_card_art" as const, l: "待升级包封 (card-art)" },
           ].map((t) => (
@@ -228,9 +246,15 @@ export function MediaCenterClient() {
 
         <div className="flex items-center gap-2 text-xs">
           <select value={game} onChange={(e) => setGame(e.target.value)} className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1">
-            <option value="">全部游戏</option>
+            <option value="">全部品牌 (8)</option>
             <option value="PTCG">PTCG</option>
             <option value="OPCG">OPCG</option>
+            <option value="YGO">YGO</option>
+            <option value="LOR">LOR</option>
+            <option value="RFB">RFB</option>
+            <option value="MTG">MTG</option>
+            <option value="WS">WS</option>
+            <option value="UA">UA</option>
           </select>
           <select value={lang} onChange={(e) => setLang(e.target.value)} className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1">
             <option value="">全部语种</option>
@@ -264,7 +288,18 @@ export function MediaCenterClient() {
               </tr>
             ) : (
               items.map((item) => {
-                const targetId = queue === "missing_card_images" ? item.canonical_id! : item.set_id!;
+                const targetId =
+                  queue === "missing_card_images"
+                    ? item.canonical_id!
+                    : queue === "missing_sealed_covers"
+                      ? item.sealed_canonical_id!
+                      : item.set_id!;
+                const targetKind =
+                  queue === "missing_card_images"
+                    ? "card"
+                    : queue === "missing_sealed_covers"
+                      ? "sealed_cover"
+                      : "set_cover";
                 return (
                   <tr key={targetId} className="hover:bg-[var(--bg-subtle)]/50">
                     <td className="px-3 py-2">
@@ -313,11 +348,7 @@ export function MediaCenterClient() {
                           onChange={async (e) => {
                             const f = e.target.files?.[0];
                             if (f) {
-                              const ok = await uploadSingle(
-                                f,
-                                queue === "missing_card_images" ? "card" : "set_cover",
-                                targetId,
-                              );
+                              const ok = await uploadSingle(f, targetKind, targetId);
                               if (ok) await load();
                             }
                           }}

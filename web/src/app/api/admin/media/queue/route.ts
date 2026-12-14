@@ -86,6 +86,33 @@ export async function GET(request: Request) {
       });
     }
 
+    if (queue === "missing_sealed_covers") {
+      where.push(`(image_path IS NULL OR image_path = '')`);
+      const whereSql = `WHERE ${where.join(" AND ")}`;
+      const [countRes, res] = await Promise.all([
+        dbQuery<{ cnt: string }>(`SELECT COUNT(*) AS cnt FROM catalog.sealed_products ${whereSql}`, vals),
+        dbQuery<Record<string, unknown>>(
+          `
+          SELECT sealed_canonical_id, game_code, language, set_code, product_category,
+                 COALESCE(name_tc, name_en, name_jp) AS display_name,
+                 packs_count, release_year
+          FROM catalog.sealed_products
+          ${whereSql}
+          ORDER BY release_year DESC, set_code ASC, sealed_canonical_id ASC
+          LIMIT $${vals.length + 1} OFFSET $${vals.length + 2}
+          `,
+          [...vals, limit, offset],
+        ),
+      ]);
+      return NextResponse.json({
+        ok: true,
+        ossConfigured,
+        queue,
+        total: Number(countRes.rows[0]?.cnt ?? 0),
+        items: res.rows,
+      });
+    }
+
     // Default: missing_set_covers
     where.push(`(cover_image_path IS NULL OR cover_image_path = '')`);
     const whereSql = `WHERE ${where.join(" AND ")}`;

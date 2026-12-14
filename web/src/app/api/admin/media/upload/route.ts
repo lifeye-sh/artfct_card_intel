@@ -158,6 +158,44 @@ export async function POST(request: Request) {
       });
     }
 
+    if (targetType === "sealed_cover") {
+      const sRes = await dbQuery<{ game_code: string; language: string }>(
+        `SELECT game_code, language FROM catalog.sealed_products WHERE sealed_canonical_id = $1`,
+        [targetId],
+      );
+      const sRow = sRes.rows[0];
+      if (!sRow) {
+        return NextResponse.json({ ok: false, error: `未找到原封卡盒 ${targetId}` }, { status: 404 });
+      }
+      const slug = targetId.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
+      const relPath = `sealed/${sRow.game_code.toLowerCase()}/${sRow.language.toLowerCase()}/${slug}.webp`;
+
+      const uploaded = await uploadWebpToOssWithArchive({
+        relativePath: relPath,
+        inputBuffer,
+        targetKind: "set_cover",
+      });
+
+      const audit = await auditedUpdateRecord({
+        actor: session.sub,
+        schemaName: "catalog",
+        tableName: "sealed_products",
+        pkValue: targetId,
+        patch: { image_path: uploaded.relativePath },
+        action: "media_upload",
+        lockFields: true,
+        lockReason: "oss_sealed_cover_upload",
+        note: uploaded.archivedPath ? `旧盒图已归档至 ${uploaded.archivedPath}` : "上传原封卡盒外盒图 WebP",
+      });
+
+      return NextResponse.json({
+        ok: true,
+        ...uploaded,
+        imageUrl: buildV1ImageProxyUrl(uploaded.relativePath),
+        auditLogId: audit.auditLogId,
+      });
+    }
+
     return NextResponse.json({ ok: false, error: "不支持的 targetType" }, { status: 400 });
   } catch (error) {
     return NextResponse.json({ ok: false, error: formatDbErrorMessage(error) }, { status: 400 });
